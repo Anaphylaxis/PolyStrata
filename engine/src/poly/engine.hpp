@@ -44,6 +44,7 @@ class GgufFile;
 namespace strata::poly {
 
 class Shards;
+class DenseTc;
 struct Likeliest;
 struct PoolClassPlan;
 
@@ -285,7 +286,7 @@ int most_likely(const float* logits, int n);
 /// Prevents stale incremental objects compiled against an older engine.hpp from silently linking with shifted
 /// Options/Engine fields or wrong vtable slots (issues #439, #448, #492).
 /// Bump kPolyEngineAbiRev whenever virtual methods on Engine or same-size fields in Options/Engine are reordered.
-constexpr uint32_t kPolyEngineAbiRev = 12;
+constexpr uint32_t kPolyEngineAbiRev = 13;
 
 struct PolyOptionsAbiLayout {
     size_t opt_size;
@@ -802,6 +803,8 @@ protected:
     const float* moe_left_scale_ = nullptr;
     /// Opt-in single whole-model CUDA graph for full-VRAM decode (STRATA_POLY_FULL_GRAPH=1, default OFF).
     static bool full_graph_enabled() noexcept;
+    /// Opt-in prefill speedup & Windows pinned-mirror fast path (STRATA_POLY_PREFILL_FAST=1, default OFF).
+    static bool prefill_fast_enabled() noexcept;
     /// True: route_card() always succeeds for this architecture, so full-VRAM passes may pre-arm Layer::card=1
     /// before token 0 instead of recording throwaway per-layer graphs.
     virtual bool card_route_supported() const { return false; }
@@ -1175,6 +1178,9 @@ protected:
     std::unique_ptr<Aside> defer_aside_; ///< runs deferred CPU experts asynchronously while the card advances to next layer
 #if !defined(STRATA_GPU_METAL)
     std::unique_ptr<ExpertCard> ecard_;  ///< --expert-gpu's card, or null
+#endif
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+    std::unique_ptr<DenseTc> dense_tc_;  ///< STRATA_POLY_DENSE_TC=1: BF16 TC GEMM for dense prefill
 #endif
     int node_ = -1;
     // A layer split (open()).  The layers of the model are [lo_, hi_) here, and the engine of the next card has

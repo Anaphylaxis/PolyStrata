@@ -21,6 +21,9 @@
 #include "moe_grouped.hpp"
 #endif
 #endif
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#include "dense_tc.hpp"
+#endif
 #include "mmq.hpp"
 #include "qwen35.hpp"
 #include "runtime.hpp"
@@ -1000,6 +1003,9 @@ Engine::~Engine() {
     aside_.reset();
     workers_.reset();
     mmq_.reset();
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+    dense_tc_.reset();
+#endif
 #if defined(STRATA_GPU_METAL)
     // Metal recordings retain their resources. Retire them before releasing the allocation owners.
     for (void* g : graphs_) cudaGraphExecDestroy((cudaGraphExec_t) g);
@@ -3795,6 +3801,12 @@ void Engine::narrow_stage() {
 void Engine::end_read() {
     full_graph_synced_ = false;
     OnCard here(device_, split_);
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+    if (dense_tc_ && dense_tc_->has_scratch()) {
+        sync_st("dense_tc release");
+        dense_tc_->release();
+    }
+#endif
 #if !defined(STRATA_GPU_METAL)
     if (async_return_ && !freeze_experts_ && !split_ && up_ && n_swap_ > 0) {
         size_t reclaim = 0;
@@ -4889,8 +4901,10 @@ void Engine::load(const Options& o) {
     if (const char* v = std::getenv("STRATA_POLY_PIN_WORKERS"); v && *v) opt_.pin_workers = v;
     // STRATA_POLY_STAGE_RING=1: --stage-ring 1
     if (const char* v = std::getenv("STRATA_POLY_STAGE_RING"); v && *v) opt_.stage_ring = v[0] != '0';
+    else if (prefill_fast_enabled()) opt_.stage_ring = true;
     // STRATA_POLY_STAGE_NEXT=1: --stage-next 1
     if (const char* v = std::getenv("STRATA_POLY_STAGE_NEXT"); v && *v) opt_.stage_next = v[0] != '0';
+    else if (prefill_fast_enabled()) opt_.stage_next = true;
     // STRATA_VRAM_POOL_PHYSICAL=1: --vram-pool-physical (opt-in; default off)
     if (const char* v = std::getenv("STRATA_VRAM_POOL_PHYSICAL"); v && *v) {
         opt_.vram_pool_physical = (v && v[0] == '1') || v[0] == 't' || v[0] == 'T' ||
@@ -5024,6 +5038,17 @@ void Engine::load(const Options& o) {
                     (void) cudaGetLastError();
                 }
             }
+        } else {
+            (void) cudaGetLastError();
+        }
+    }
+#endif
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+    if (DenseTc::enabled()) dense_tc_ = std::make_unique<DenseTc>();
+    if (prefill_fast_enabled() && !opt_.dump && opt_.prompt_batch == 1024 && opt_.max_context >= 2048) {
+        size_t free_b = 0, total_b = 0;
+        if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess && total_b >= (size_t(20) << 30)) {
+            opt_.prompt_batch = 2048;
         } else {
             (void) cudaGetLastError();
         }
@@ -5204,14 +5229,14 @@ void Engine::load(const Options& o) {
             std::fprintf(stderr, "strata-poly: STRATA_COVER_DUMP: %d%% of the use outside VRAM in %zu MiB, of %zu MiB "
                                  "outside\n", pct, covering(pct) >> 20, outside_bytes_ >> 20);
     if (opt_.ram_experts_mib < -1) {
-        constexpr size_t kRamHeadroom = size_t(4) << 30;
+        const size_t kRamHeadroom = prefill_fast_enabled() ? (size_t(2) << 30) : (size_t(4) << 30);
         size_t avail = ram_available();
 #ifdef _WIN32
         // fill_expert_cache() let the card's experts go from the working set to the standby list, which Windows
         // counts as available: the budget would take for the CPU's experts the RAM the load just saved.  They are
         // counted as used, as they were before they went.  On the laptop Qwen3.6 UD-Q3_K_M saw 11.0 GiB free with
         // its 3.6 GiB of cached experts let go, and 7.3 GiB held.  Linux counts file pages as available either way.
-        const size_t held = cached_file_bytes();
+        const size_t held = prefill_fast_enabled() ? 0 : cached_file_bytes();
         if (avail) avail = avail > held ? avail - held : 1;   // 0 is "cannot tell"
 #endif
         opt_.ram_experts_mib = -1;
@@ -6611,6 +6636,13 @@ const void* Engine::prepare_half_x(const float* x, int64_t cols, int n, bool req
 // output gate).  A small matrix alone leaves most of the card idle for its launch.
 void Engine::lin_pair(const Dev& w1, const Dev& w2, const float* x, float* y1, float* y2, int n, const void* xq) {
 #if !defined(STRATA_GPU_METAL)
+#if !defined(STRATA_GPU_SYCL)
+    if (dense_tc_ && !recording_ && w1.n_in == w2.n_in && n >= DenseTc::min_rows() &&
+        dense_tc_->mul_pair(blas_, (int) w1.type, w1.p, w1.scale, w1.n_out,
+                            (int) w2.type, w2.p, w2.scale, w2.n_out,
+                            w1.n_in, x, y1, y2, n, st_))
+        return;
+#endif
     // F32 or BF16, the few tokens' products of gemv_f32() or gemv_bf16(): a recurrent layer's alpha and beta, a
     // router and the next layer's (moe_router())
     if (w1.type == w2.type && (w1.type == kTypeF32 || w1.type == kTypeBF16) && w1.n_in == w2.n_in && n < kStageRows &&
@@ -6664,6 +6696,11 @@ ExpertScales Engine::expert_scales(const Layer& L, const int32_t* ids) const {
 }
 
 void Engine::lin_raw(const Dev& w, const float* x, float* y, int n, const void* xq, int rows_per_x, bool xq_is_half) {
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+    if (dense_tc_ && !recording_ && (rows_per_x == 0 || rows_per_x == w.n_out) &&
+        dense_tc_->mul(blas_, (int) w.type, w.p, w.n_in, w.n_out, x, y, n, st_))
+        return;
+#endif
     if (w.type == kTypeF32 || w.type == kTypeBF16) {
         const int per = rows_per_x ? rows_per_x : w.n_out;
         const size_t count = (size_t) w.n_in * w.n_out;
@@ -9197,12 +9234,9 @@ void Engine::build_mirror() {
         return;
     }
 #ifdef _WIN32
-    // None on Windows unless STRATA_POLY_MIRROR=1 asks or --lock-experts takes it: the copy is memory the process holds,
-    // where the mapping's pages are the file cache's.  On the RTX 4070 laptop Gemma 4 UD-Q3_K_M with its 7.2 GiB copy
-    // read 1,881 tokens/s and wrote 68.2 where poly.10, mapped, read 1,906 and wrote 76.6, and committed 17,227 MiB
-    // against 9,513.  Whether it was made turned on a few hundred MiB: the copy and 4 GiB beside it needed 11.2 GiB
-    // free, one start on that laptop found 11.0 and made none, another made it.
-    if (!(asked && asked[0] == '1') && !opt_.lock_experts) {
+    // None on Windows unless STRATA_POLY_MIRROR=1 asks, --lock-experts takes it, or STRATA_POLY_PREFILL_FAST=1 is set:
+    // the copy is memory the process holds, where the mapping's pages are the file cache's.
+    if (!(asked && asked[0] == '1') && !opt_.lock_experts && !prefill_fast_enabled()) {
         std::fprintf(stderr, "strata-poly: the experts outside VRAM stay in the mapped files: no pinned copy of them on "
                              "Windows (STRATA_POLY_MIRROR=1 makes one)\n");
         return;
@@ -9283,10 +9317,10 @@ void Engine::build_mirror() {
         }
     };
     count_total();
-    constexpr size_t kHeadroom = size_t(4) << 30;   // as the RAM budget's (load())
+    const size_t kHeadroom = prefill_fast_enabled() ? (size_t(2) << 30) : (size_t(4) << 30);   // as the RAM budget's (load())
     size_t avail = ram_available();
 #ifdef _WIN32
-    if (avail) avail -= std::min(avail, cached_file_bytes());   // as the budget counts them (load())
+    if (avail && !prefill_fast_enabled()) avail -= std::min(avail, cached_file_bytes());   // as the budget counts them (load())
 #endif
     if (avail && total + kHeadroom > avail) {   // the copies of the experts that leave for the prompt do not fit: without them, as before
         for (size_t c = 0; c < (size_t) n_trade_; ++c) want[c].resize(want[c].size() - added[c]);
@@ -9518,9 +9552,17 @@ void Engine::build_mirror() {
     // (--expert-swaps 0, the regression tests' way to get the same answer twice) gets none.  STRATA_POLY_AHEAD=0
     // turns it off.
     const char* ahead = std::getenv("STRATA_POLY_AHEAD");
+#ifdef _WIN32
+    // On Windows WDDM, vram_ahead()'s per-layer cross-stream H2D + event syncs and loss of fuse_sh_gate()
+    // measured ~15-20% slower on AR decode and ~6% slower on DFlash2 than keeping the pinned mirror for
+    // prompt staging + cache swaps alone; require explicit STRATA_POLY_AHEAD=1 when PREFILL_FAST enables the mirror.
+    const bool win_skip_ahead = prefill_fast_enabled() && !(ahead && ahead[0] == '1');
+#else
+    const bool win_skip_ahead = false;
+#endif
     ahead_slots_ = std::min<int>(Ahead::kSlots, (int) (stage_narrow_ / ahead_stride_ / (kAheadGroups + 1)));
-    if ((ahead && ahead[0] == '0') || opt_.batch > 0 || opt_.expert_swaps == 0 || card_far_ || !up_ || !ahead_dev_ ||
-        ahead_slots_ < 4) {
+    if ((ahead && ahead[0] == '0') || win_skip_ahead || opt_.batch > 0 || opt_.expert_swaps == 0 || card_far_ ||
+        !up_ || !ahead_dev_ || ahead_slots_ < 4) {
         ahead_slots_ = 0;
         return;
     }
@@ -12079,6 +12121,14 @@ void Engine::carry_in(int64_t from, int n) {
 bool Engine::full_graph_enabled() noexcept {
     static const bool on = [] {
         const char* v = std::getenv("STRATA_POLY_FULL_GRAPH");
+        return v && v[0] == '1';
+    }();
+    return on;
+}
+
+bool Engine::prefill_fast_enabled() noexcept {
+    static const bool on = [] {
+        const char* v = std::getenv("STRATA_POLY_PREFILL_FAST");
         return v && v[0] == '1';
     }();
     return on;
