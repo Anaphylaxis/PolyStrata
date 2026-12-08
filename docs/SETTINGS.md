@@ -11,7 +11,7 @@ A number or a word is set like any environment variable, for example `STRATA_KVA
 (`terminal/strata-<model>.json`), which the server passes to the engine. The Strata project's Terminal writes it there with
 `strata launch --set NAME=value`.
 
-## Switches you can turn on (379)
+## Switches you can turn on (383)
 
 Off unless you set them. The last column says where each one is described.
 
@@ -269,6 +269,8 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_PLE_COPY_STREAM` | on / off | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
 | `STRATA_POLY_BATCH_KV_F16` | on / off | NVIDIA and AMD | - |
 | `STRATA_POLY_CPU_IQ8` | on / off | NVIDIA and AMD | - |
+| `STRATA_POLY_FDEC_XOR` | on / off | NVIDIA and AMD | - |
+| `STRATA_POLY_GDN_PROMPT` | on / off | NVIDIA and AMD | - |
 | `STRATA_POLY_GR_FAST` | on / off | NVIDIA and AMD | - |
 | `STRATA_POLY_LM_HEAD_SM120` | on / off | NVIDIA | - |
 | `STRATA_POLY_MOE_FUSED` | on / off | NVIDIA and AMD | - |
@@ -321,7 +323,9 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_Q8_SM60` | on / off | NVIDIA and AMD | [OLDER_GPUS.md](OLDER_GPUS.md) |
 | `STRATA_Q8_V70` | number | NVIDIA and AMD | [NVIDIA_V100.md](NVIDIA_V100.md) |
 | `STRATA_QSA_CLUSTER` | number | NVIDIA and AMD, Intel Arc | [DETAILS.md](DETAILS.md) |
+| `STRATA_QSA_SELECT_V2` | number | NVIDIA and AMD | - |
 | `STRATA_QSA_SPLIT_ATTN` | number | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
+| `STRATA_QSA_V3` | number | NVIDIA and AMD | - |
 | `STRATA_QUANT_IQ4XS_X4_V2` | on / off | NVIDIA and AMD | [TEST_REQUESTS.md](TEST_REQUESTS.md) |
 | `STRATA_QWEN4_DRAFT_HEAD2` | on / off | NVIDIA and AMD | [README.md](bench-results/2026-12-07-community-qwen4-iq2-s-gfx1102/README.md), [qwen4.md](models/qwen4.md) |
 | `STRATA_QWEN4_DRAFT_HEAD_Q4` | on / off | NVIDIA and AMD | [qwen4.md](models/qwen4.md) |
