@@ -415,7 +415,11 @@ __device__ __forceinline__ void produce(ChunkShared<DV>& sm, const float* __rest
     const float* vsrc = qkv + 2 * HK * S + head * S + vstart;
     for (int chunk = 0; chunk < chunks; ++chunk) {
         const int slot = chunk % ST;
-        if (chunk >= ST) mbar_wait(&sm.empty[slot], ((chunk / ST) - 1) & 1);
+        if (chunk >= ST) {
+            const unsigned prev_p = ((chunk / ST) - 1) & 1;
+            mbar_wait(&sm.empty[slot], prev_p);
+            mbar_wait(&sm.full[slot], prev_p);   // already complete; satisfies per-thread arrive->wait order
+        }
         Stage<DV>& st = sm.stage[slot];
         const uint4* qs = reinterpret_cast<const uint4*>(qsrc + chunk);
         uint4* qd = reinterpret_cast<uint4*>(&st.qk);
@@ -477,6 +481,7 @@ __device__ __forceinline__ void consume(ChunkShared<DV>& sm, float* __restrict__
                                   __shfl_sync(0xffffffffu, last.y, (5 + i) * 4 + t));
         }
         mbar_wait(&sm.full[slot], (chunk / ST) & 1);
+        if (lane == 0 && chunk >= ST) mbar_wait(&sm.empty[slot], ((chunk / ST) - 1) & 1);
         const Stage<DV>& sg = sm.stage[slot];
         const ControlTile& p = sg.control;
 
@@ -543,7 +548,7 @@ __device__ __forceinline__ void consume(ChunkShared<DV>& sm, float* __restrict__
             mma_bf16(st[m], af[0], af[1], af[2], af[3], db0, db1);
         }
         __syncwarp();
-        if (lane == 0) mbar_arrive(&sm.empty[slot]);
+        if (lane == 0 && chunk + ST < chunks) mbar_arrive(&sm.empty[slot]);
     }
 
 #pragma unroll
@@ -583,6 +588,7 @@ gdn_chunk_kernel(float* __restrict__ state, const float* __restrict__ hist,
     __syncthreads();
     if (warp == NC) produce<HV, DV>(sm, qkv, qkv_stride, qk, ctl, head, vstart, chunks, T, lane);
     else consume<HV, DV>(sm, state, hist, conv_w, y, head, vstart, chunks, T, warp, lane);
+    __syncthreads();
 #endif
 }
 

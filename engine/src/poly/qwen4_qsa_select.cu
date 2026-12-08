@@ -583,6 +583,7 @@ __device__ void select_topk_exact(uint64_t (&keys)[Items], int count, int K, Par
         const int below = block_excl_scan_256(histogram, s.temp.scan, total);
         const int above = total - below - histogram;
         const int remaining = s.remaining;
+        __syncthreads();
         if (above < remaining && above + histogram >= remaining) {
             s.prefix |= (uint64_t) tid << shift;
             s.mask |= (uint64_t) (Bins - 1) << shift;
@@ -1193,27 +1194,30 @@ block_topk_cluster_kernel(const float* score, int score_stride,
                           int32_t* sel_ids, int sel_cap, int32_t* sel_count,
                           int top_blocks, int idx_block, long long pos, const long long* at) {
 #if POLY_SEL_CLUSTER
-    __shared__ __align__(16) uint32_t hin[4][CL_N][16];
-    __shared__ int stot[4][CL_N];
-    __shared__ __align__(8) int sdig[4][2];
-    __shared__ __align__(8) unsigned long long mbar[13];
-    __shared__ __align__(16) int hloc[2][256];
-    __shared__ unsigned long long cnt[CL_N];
-    __shared__ unsigned long long s_warp[33];
-    __shared__ uint32_t s_prefix;
-    __shared__ int s_above;
+    struct alignas(16) ClSmem {
+        int4 hin[4][CL_N][4];
+        unsigned long long mbar[13];
+        unsigned long long cnt[CL_N];
+        unsigned long long s_warp[33];
+        unsigned long long sdig[4];
+        int hloc[2][256];
+        int stot[4][CL_N];
+        uint32_t s_prefix;
+        int s_above;
+    };
+    __shared__ ClSmem sm;
 
     const unsigned rank = cl_rank();
     const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
     if (t == 0) {
-        for (int i = 0; i < 13; ++i) cl_mbar_init(cl_smem_u32(&mbar[i]), 1);
+        for (int i = 0; i < 13; ++i) cl_mbar_init(cl_smem_u32(&sm.mbar[i]), 1);
         asm volatile("fence.mbarrier_init.release.cluster;\n" ::: "memory");
         for (int i = 0; i < 4; ++i) {
-            cl_mbar_expect(cl_smem_u32(&mbar[3 * i]), CL_N * 64);
-            cl_mbar_expect(cl_smem_u32(&mbar[3 * i + 1]), CL_N * 4);
-            cl_mbar_expect(cl_smem_u32(&mbar[3 * i + 2]), 8);
+            cl_mbar_expect(cl_smem_u32(&sm.mbar[3 * i]), CL_N * 64);
+            cl_mbar_expect(cl_smem_u32(&sm.mbar[3 * i + 1]), CL_N * 4);
+            cl_mbar_expect(cl_smem_u32(&sm.mbar[3 * i + 2]), 8);
         }
-        cl_mbar_expect(cl_smem_u32(&mbar[12]), CL_N * 8);
+        cl_mbar_expect(cl_smem_u32(&sm.mbar[12]), CL_N * 8);
     }
     cl_arrive();
     pdl_trigger();
@@ -1239,7 +1243,7 @@ block_topk_cluster_kernel(const float* score, int score_stride,
     const int n = hi - lo;
     const float* sc = score + (size_t) qi * score_stride;
 
-    for (int i = t; i < 2 * 256; i += CL_T) (&hloc[0][0])[i] = 0;
+    for (int i = t; i < 2 * 256; i += CL_T) (&sm.hloc[0][0])[i] = 0;
     __syncthreads();
 
     uint32_t prefix = 0;
@@ -1247,7 +1251,7 @@ block_topk_cluster_kernel(const float* score, int score_stride,
     for (int pass = 0; pass < 4; ++pass) {
         const int shift = 24 - 8 * pass;
         const uint32_t hmask = pass == 0 ? 0u : (0xffffffffu << (shift + 8));
-        int* hl = hloc[pass & 1];
+        int* hl = sm.hloc[pass & 1];
         float nx = (t < n) ? sc[lo + t] : 0.0f;
         for (int i0 = 0; i0 < n; i0 += CL_T) {
             const int i = i0 + t;
@@ -1263,7 +1267,7 @@ block_topk_cluster_kernel(const float* score, int score_stride,
         }
         __syncthreads();
         if (pass == 0) cl_wait();
-        for (int i = t; i < 256; i += CL_T) hloc[(pass + 1) & 1][i] = 0;
+        for (int i = t; i < 256; i += CL_T) sm.hloc[(pass + 1) & 1][i] = 0;
 
         if (warp == 0) {
             {
@@ -1274,26 +1278,28 @@ block_topk_cluster_kernel(const float* score, int score_stride,
                 v.y = (int) ((uint32_t) h[2] | ((uint32_t) h[3] << 16));
                 v.z = (int) ((uint32_t) h[4] | ((uint32_t) h[5] << 16));
                 v.w = (int) ((uint32_t) h[6] | ((uint32_t) h[7] << 16));
-                cl_st_async4(cl_map32(cl_smem_u32(reinterpret_cast<int4*>(&hin[pass][rank][0]) + c), (unsigned) dst),
-                             v, cl_map32(cl_smem_u32(&mbar[3 * pass]), (unsigned) dst));
+                cl_st_async4(cl_map32(cl_smem_u32(&sm.hin[pass][rank][c]), (unsigned) dst),
+                             v, cl_map32(cl_smem_u32(&sm.mbar[3 * pass]), (unsigned) dst));
             }
-            cl_mbar_wait(cl_smem_u32(&mbar[3 * pass]));
+            cl_mbar_wait(cl_smem_u32(&sm.mbar[3 * pass]));
 
             int tj = 0;
 #pragma unroll
-            for (int r = 0; r < CL_N; ++r)
-                tj += (int) ((hin[pass][r][lane >> 1] >> ((lane & 1) * 16)) & 0xffffu);
+            for (int r = 0; r < CL_N; ++r) {
+                const uint32_t* hu = reinterpret_cast<const uint32_t*>(&sm.hin[pass][r][0]);
+                tj += (int) ((hu[lane >> 1] >> ((lane & 1) * 16)) & 0xffffu);
+            }
             int stotal = tj;
 #pragma unroll
             for (int o = 16; o > 0; o >>= 1) stotal += __shfl_xor_sync(0xffffffffu, stotal, o);
             if (lane < CL_N) {
-                cl_st_async1(cl_map32(cl_smem_u32(&stot[pass][rank]), (unsigned) lane), stotal,
-                             cl_map32(cl_smem_u32(&mbar[3 * pass + 1]), (unsigned) lane));
+                cl_st_async1(cl_map32(cl_smem_u32(&sm.stot[pass][rank]), (unsigned) lane), stotal,
+                             cl_map32(cl_smem_u32(&sm.mbar[3 * pass + 1]), (unsigned) lane));
             }
-            cl_mbar_wait(cl_smem_u32(&mbar[3 * pass + 1]));
+            cl_mbar_wait(cl_smem_u32(&sm.mbar[3 * pass + 1]));
 
             const int need = top_blocks - above;
-            const int sv = (lane < CL_N) ? stot[pass][CL_N - 1 - lane] : 0;
+            const int sv = (lane < CL_N) ? sm.stot[pass][CL_N - 1 - lane] : 0;
             int incl = sv;
 #pragma unroll
             for (int o = 1; o < 32; o <<= 1) {
@@ -1319,20 +1325,21 @@ block_topk_cluster_kernel(const float* score, int score_stride,
                 const int dig = 32 * owner + w2;
                 const int add = excl_s + __shfl_sync(0xffffffffu, ex, w2);
                 if (lane < CL_N) {
-                    cl_st_async2(cl_map32(cl_smem_u32(&sdig[pass][0]), (unsigned) lane),
+                    cl_st_async2(cl_map32(cl_smem_u32(&sm.sdig[pass]), (unsigned) lane),
                                  (unsigned long long) (uint32_t) dig | ((unsigned long long) (uint32_t) add << 32),
-                                 cl_map32(cl_smem_u32(&mbar[3 * pass + 2]), (unsigned) lane));
+                                 cl_map32(cl_smem_u32(&sm.mbar[3 * pass + 2]), (unsigned) lane));
                 }
             }
-            cl_mbar_wait(cl_smem_u32(&mbar[3 * pass + 2]));
+            cl_mbar_wait(cl_smem_u32(&sm.mbar[3 * pass + 2]));
             if (lane == 0) {
-                s_prefix = prefix | ((uint32_t) sdig[pass][0] << shift);
-                s_above = above + sdig[pass][1];
+                const unsigned long long dv = sm.sdig[pass];
+                sm.s_prefix = prefix | ((uint32_t) (dv & 0xffffffffu) << shift);
+                sm.s_above = above + (int) (dv >> 32);
             }
         }
         __syncthreads();
-        prefix = s_prefix;
-        above = s_above;
+        prefix = sm.s_prefix;
+        above = sm.s_above;
     }
 
     const uint32_t thr = prefix;
@@ -1354,18 +1361,18 @@ block_topk_cluster_kernel(const float* score, int score_stride,
     }
     unsigned long long cta;
     const unsigned long long before =
-        cl_excl_scan64((unsigned long long) gt | ((unsigned long long) eq << 32), s_warp, cta);
+        cl_excl_scan64((unsigned long long) gt | ((unsigned long long) eq << 32), sm.s_warp, cta);
     if (t < CL_N) {
-        cl_st_async2(cl_map32(cl_smem_u32(&cnt[rank]), (unsigned) t), cta,
-                     cl_map32(cl_smem_u32(&mbar[12]), (unsigned) t));
+        cl_st_async2(cl_map32(cl_smem_u32(&sm.cnt[rank]), (unsigned) t), cta,
+                     cl_map32(cl_smem_u32(&sm.mbar[12]), (unsigned) t));
     }
-    if (t == 0) cl_mbar_wait(cl_smem_u32(&mbar[12]));
+    if (t == 0) cl_mbar_wait(cl_smem_u32(&sm.mbar[12]));
     __syncthreads();
 
     int gt_off = 0, eq_off = 0;
     for (unsigned r = 0; r < rank; ++r) {
-        gt_off += (int) (cnt[r] & 0xffffffffu);
-        eq_off += (int) (cnt[r] >> 32);
+        gt_off += (int) (sm.cnt[r] & 0xffffffffu);
+        eq_off += (int) (sm.cnt[r] >> 32);
     }
     const int eq_before = eq_off + (int) (before >> 32);
     int wblk = gt_off + (int) (before & 0xffffffffu) + (eq_before < eq_budget ? eq_before : eq_budget);
