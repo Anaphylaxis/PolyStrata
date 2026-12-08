@@ -879,6 +879,21 @@ void Qwen4::load_block_drafter() {
     if (!d->prepare(d->landing(), err))
         throw std::runtime_error("failed to prepare DFlash2 graphs: " + err);
 
+    df2_early_commit_ = false;
+#if !defined(STRATA_GPU_METAL)
+    if (const char* ec = std::getenv("STRATA_POLY_DF2_EARLY_COMMIT"); ec && ec[0] == '1') {
+        std::string werr;
+        if (d->warm_commit(werr)) {
+            df2_early_commit_ = true;
+        } else {
+            // Warm failed: leave early commit OFF so first window never wedges under lazy CUDA loading (#1734).
+            std::fprintf(stderr,
+                         "strata-poly: DFlash2 early commit warm failed (%s); falling back to post-window commit\n",
+                         werr.c_str());
+        }
+    }
+#endif
+
     df2_tap_slot_.assign((size_t) n_layer_, -1);
     const auto& taps = d->tap_layers();
     for (int s = 0; s < (int) taps.size(); ++s) {
@@ -896,17 +911,19 @@ void Qwen4::load_block_drafter() {
     ev_df2_tap_ = ev;
     df2_pending_pos0_ = 0;
     df2_pending_n_ = 0;
+    df2_early_pos0_ = 0;
+    df2_early_n_ = 0;
     df2_row_off_ = 0;
     df2_in_replay_ = false;
     df2_ring_dirty_ = false;
 
     std::fprintf(stderr,
                  "strata-poly: DFlash2 drafter loaded (%s, %d layers, block=%d, taps=%d, head=%s, "
-                 "head_vocab=%lld/%d%s, causal=%d, %.1f MiB VRAM, capture=%.1f ms)\n",
+                 "head_vocab=%lld/%d%s, causal=%d%s, %.1f MiB VRAM, capture=%.1f ms)\n",
                  d->weight_quant_name(), d->config().num_layers, d->block_size(), d->n_taps(),
                  draft_head_q4_ ? "q4_0" : "native", (long long) active_rows, n_vocab_,
                  !draft_vocab_ids_.empty() ? " (file)" : "", d->is_causal() ? 1 : 0,
-                 (double) d->vram_bytes() / 1048576.0, d->ms_capture);
+                 df2_early_commit_ ? ", early_commit=1" : "", (double) d->vram_bytes() / 1048576.0, d->ms_capture);
     df2_ = std::move(d);
 #if !defined(STRATA_GPU_METAL)
     if (opt_.window > kSnapPlaces + 1) {
@@ -1462,6 +1479,12 @@ void Qwen4::on_copy_seq(int from, int to) {
     if (has_ple_ && runs(ple_layer_) && (size_t) from < ple_ring_.size() && (size_t) to < ple_ring_.size()) {
         ple_ring_[(size_t) to] = ple_ring_[(size_t) from];
     }
+    if (df2_) {
+        df2_pending_pos0_ = 0;
+        df2_pending_n_ = 0;
+        df2_early_pos0_ = 0;
+        df2_early_n_ = 0;
+    }
 }
 
 void Qwen4::shift_rows(ptrdiff_t by) {
@@ -1522,7 +1545,11 @@ float* Qwen4::carried(int i) {
 }
 
 void Qwen4::begin_step(const int32_t* tokens, int n) {
-    if (df2_ && df2_pending_n_ > 0 && !df2_in_replay_) flush_df2_pending();
+    if (df2_) {
+        if (df2_pending_n_ > 0 && !df2_in_replay_) flush_df2_pending();
+        df2_->wait_early_commit(st_);
+        if (!df2_in_replay_) df2_early_n_ = 0;
+    }
     if (!has_ple_ || !runs(ple_layer_)) return;
     prepare_ple(tokens, n, n >= kStageRows, n < kStageRows);
     ple_prepared_rows_ = n;
@@ -3750,8 +3777,23 @@ void Qwen4::upload_df2_ring(int64_t pos0, int64_t n) {
     df2_ring_dirty_ = false;
 }
 
+void Qwen4::on_trunk_done(int64_t pos0, int n) {
+    if (!df2_ || !df2_early_commit_ || in_read_ || df2_in_replay_ || df2_ring_dirty_ || n < 1 ||
+        n > DFlash2Drafter::kMaxRows)
+        return;
+    ck(cudaEventRecord((cudaEvent_t) ev_df2_tap_, cs(st_)), "ev_df2_tap");
+    std::string err;
+    if (df2_->commit_after(ev_df2_tap_, df2_->landing(), n, pos0, err)) {
+        df2_early_pos0_ = pos0;
+        df2_early_n_ = n;
+    } else {
+        df2_early_n_ = 0;
+    }
+}
+
 void Qwen4::on_eval_done(int64_t pos0, int n) {
     if (!df2_ || n <= 0) return;
+    df2_early_n_ = 0;
     if (df2_ring_dirty_) {
         if (df2_pending_n_ > 0) flush_df2_pending();
         upload_df2_ring(pos0, n);
@@ -3764,6 +3806,7 @@ void Qwen4::on_eval_done(int64_t pos0, int n) {
 
 void Qwen4::on_read_done(int64_t pos0, int n) {
     if (!df2_ || n <= 0) return;
+    df2_early_n_ = 0;
     if (df2_pending_n_ > 0) flush_df2_pending();
     if (df2_ring_dirty_) upload_df2_ring(pos0, n);
 }
@@ -3775,6 +3818,7 @@ void Qwen4::on_keep_replay(bool active) {
         (size_t) DFlash2Drafter::kMaxRows * (size_t) df2_->n_taps() * (size_t) n_embd_ * sizeof(float);
     if (active) {
         df2_in_replay_ = true;
+        df2_->wait_early_commit(st_);
         ck(cudaMemcpyAsync(d_df2_backup_, df2_->landing(), bytes, cudaMemcpyDeviceToDevice, cs(st_)), "df2 backup");
     } else {
         ck(cudaMemcpyAsync(df2_->landing(), d_df2_backup_, bytes, cudaMemcpyDeviceToDevice, cs(st_)), "df2 restore");
@@ -3784,6 +3828,12 @@ void Qwen4::on_keep_replay(bool active) {
 
 void Qwen4::on_keep(int64_t pos0, int n) {
     if (!df2_ || n <= 0) return;
+    if (df2_early_n_ > 0 && df2_early_pos0_ == pos0 && n <= df2_early_n_) {
+        df2_early_n_ = 0;
+        df2_pending_n_ = 0;
+        return;
+    }
+    df2_early_n_ = 0;
     ck(cudaEventRecord((cudaEvent_t) ev_df2_tap_, cs(st_)), "ev_df2_tap");
     df2_pending_pos0_ = pos0;
     df2_pending_n_ = n;
@@ -3797,6 +3847,8 @@ void Qwen4::on_reset() {
         df2_->reset();
         df2_pending_pos0_ = 0;
         df2_pending_n_ = 0;
+        df2_early_pos0_ = 0;
+        df2_early_n_ = 0;
         df2_ring_dirty_ = false;
     }
     if (basinkv_) basinkv_->reset_all(st_);
@@ -4150,6 +4202,8 @@ void Qwen4::load_extra(const uint8_t* src, int64_t pos) {
         df2_->reset();
         df2_pending_pos0_ = 0;
         df2_pending_n_ = 0;
+        df2_early_pos0_ = 0;
+        df2_early_n_ = 0;
         df2_ring_dirty_ = false;
     }
     if (basinkv_) {

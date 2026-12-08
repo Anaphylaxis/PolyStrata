@@ -12812,6 +12812,7 @@ void Engine::window(const int32_t* tokens, int t) {
         next_->window(tokens, t);
         return;
     }
+    on_trunk_done(pos_, t);
     picks_ = picks;
     const bool raw_h = draft_ && draft_h_from_residual();
     if (raw_h) {

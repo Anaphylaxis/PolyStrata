@@ -5798,6 +5798,11 @@ void coreset_mask(float* logits, int n_expert, int n_used, int rows, float share
                                                                                          rows, share);
 }
 
+bool& poly_pdl_scope() {
+    static thread_local bool on = false;
+    return on;
+}
+
 }  // namespace strata::poly
 
 #include "draft_head_q4.cuh"

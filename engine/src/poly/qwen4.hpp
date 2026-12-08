@@ -51,6 +51,7 @@ protected:
     bool own_blocks() const override { return df2_ != nullptr; }
     int draft_block_cap() const override { return df2_ ? std::min(opt_.window, df2_->block_size()) : opt_.window; }
     void guess_block(int32_t token) override;
+    void on_trunk_done(int64_t pos0, int n) override;
     void on_eval_done(int64_t pos0, int n) override;
     void on_read_done(int64_t pos0, int n) override;
     void on_keep(int64_t pos0, int n) override;
@@ -495,7 +496,10 @@ private:
     void* ev_df2_tap_ = nullptr;
     int64_t df2_pending_pos0_ = 0;
     int df2_pending_n_ = 0;
+    int64_t df2_early_pos0_ = 0;
+    int df2_early_n_ = 0;
     int df2_row_off_ = 0;
+    bool df2_early_commit_ = false;
     bool df2_in_replay_ = false;
     bool df2_ring_dirty_ = false;
     bool bells_on_ = false;        ///< opt-in STRATA_QWEN4_BELL=1: GPU doorbell for partial-VRAM spill

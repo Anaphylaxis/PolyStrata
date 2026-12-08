@@ -361,6 +361,22 @@ public:
         return out;
     }
 
+    /// Clear a stale STOP only when `line` is not a GEN / GENI (whose STOP was cleared in order as it was queued)
+    /// and no GEN / GENI already waits behind `line` in `q_` (Strata #8275: SAVE, GEN, STOP in one write).
+    void clear_stale_stop(const std::string& line) {
+        std::lock_guard<std::mutex> l(m_);
+        bool gen_waits = false;
+        for (const Item& it : q_) {
+            if (it.line.rfind("GEN ", 0) == 0 || it.line.rfind("GENI ", 0) == 0) {
+                gen_waits = true;
+                break;
+            }
+        }
+        if (!gen_waits && line.rfind("GEN ", 0) != 0 && line.rfind("GENI ", 0) != 0) {
+            stop.store(false);
+        }
+    }
+
     std::atomic<bool> stop{false};
     std::atomic<uint64_t> stop_seq{0};
 
@@ -395,6 +411,7 @@ private:
         while (read_line(l)) {
             quit = quit || l == "QUIT";
             if (l == "STOP") {
+                std::lock_guard<std::mutex> lk(m_);
                 stop.store(true);
                 stop_seq.fetch_add(1);
                 continue;
@@ -460,7 +477,15 @@ private:
         push(Item{"QUIT", {}});
     }
     void push(Item it) {
-        { std::lock_guard<std::mutex> l(m_); q_.push_back(std::move(it)); }
+        {
+            std::lock_guard<std::mutex> l(m_);
+            // A STOP read before this GEN / GENI line is stale; one read after it is for this request (#8275).
+            // BGEN / BGENI are not cleared here: in --batch they can be queued while another slot is stopping.
+            if (it.line.rfind("GEN ", 0) == 0 || it.line.rfind("GENI ", 0) == 0) {
+                stop.store(false);
+            }
+            q_.push_back(std::move(it));
+        }
         cv_.notify_one();
     }
 
@@ -829,7 +854,37 @@ struct Session {
                         r.produced + use.t < max_new)
                         engine.fuse_draft_next();
                 }
-                engine.window(w, use.t);
+                bool fell_back_to_eval = false;
+                while (true) {
+                    try {
+                        engine.window(w, use.t);
+                        break;
+                    } catch (const std::exception& e) {
+                        const std::string msg = e.what();
+                        const bool is_oom = msg.find("out of memory") != std::string::npos ||
+                                            msg.find("Out of memory") != std::string::npos ||
+                                            msg.find("no VRAM") != std::string::npos;
+                        if (!engine.own_blocks() || !is_oom || use.t <= 1) throw;
+                        --use.t;
+                        most = std::min(most, use.t);
+                        std::fprintf(stderr,
+                                     "strata-poly: not enough VRAM left for a %d-token verify window: "
+                                     "windows are %d tokens at most from here\n",
+                                     use.t + 1, use.t);
+                        if (use.t == 1) {
+                            engine.clear_fused_draft();
+                            if (card_picks) engine.eval_picks();
+                            engine.eval(&t, 1, true);
+                            kept.read(&t, 1);
+                            t = card_picks ? engine.picked(0) : pick(engine.logits());
+                            policy.observe(false, 1, 0, 0, count(1, 1));
+                            fell_back_to_eval = true;
+                            break;
+                        }
+                        if (card_picks) engine.eval_picks();
+                    }
+                }
+                if (fell_back_to_eval) continue;
                 // logits_of(i) is what follows w[i].  A guess that is what was picked has been through the model
                 // already; the token an answer ends with is shown and never fed, as without guesses.
                 int right = 0;
@@ -1563,7 +1618,7 @@ int serve(Session& ss) {
             if (cr.slot >= 0 && cr.slot < (int) slots.size() && cr.ids.size() >= 3) co_pending.push_back(std::move(cr));
             continue;
         }
-        lines.stop.store(false);   // a STOP that came between requests is stale
+        lines.clear_stale_stop(line);   // a STOP that came between requests is stale unless for a queued GEN (#8275)
         // BGEN <slot> <max_new> ... reads the prompt and picks its first token as GEN 1 does, then the request goes
         // on in that slot (BADM <slot> 1), or ends there (BADM <slot> 0)
         admit = -1;

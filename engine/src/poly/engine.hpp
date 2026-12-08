@@ -285,7 +285,7 @@ int most_likely(const float* logits, int n);
 /// Prevents stale incremental objects compiled against an older engine.hpp from silently linking with shifted
 /// Options/Engine fields or wrong vtable slots (issues #439, #448, #492).
 /// Bump kPolyEngineAbiRev whenever virtual methods on Engine or same-size fields in Options/Engine are reordered.
-constexpr uint32_t kPolyEngineAbiRev = 10;
+constexpr uint32_t kPolyEngineAbiRev = 11;
 
 struct PolyOptionsAbiLayout {
     size_t opt_size;
@@ -627,6 +627,7 @@ protected:
     /// block_guess_ and fill_expert_cache().
     virtual void load_block_drafter() {}
     /// Lifecycle hooks for external block drafters that track target hidden-state taps across calls.
+    virtual void on_trunk_done(int64_t pos0, int n) { (void) pos0; (void) n; }
     virtual void on_eval_done(int64_t pos0, int n) { (void) pos0; (void) n; }
     virtual void on_read_done(int64_t pos0, int n) { (void) pos0; (void) n; }
     virtual void on_keep(int64_t pos0, int n) { (void) pos0; (void) n; }
