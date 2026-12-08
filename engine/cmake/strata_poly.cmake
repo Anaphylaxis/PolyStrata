@@ -271,9 +271,9 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
   # Shared CUDA/HIP kernel static library for strata-poly and its full-engine tests:
   # avoids recompiling the heavy .cu units per binary and lets cuobjdump scan their
   # compiled stack usage once before engine.cpp compiles (STRATA_POLY_TRIM_STACK=1).
-  add_library(strata_poly_kernels STATIC src/poly/basinkv.cu src/poly/qwen4.cu src/poly/qwen4_lm_head_sm120.cu
-                                         src/poly/inkling2.cu src/poly/dflash2_poly.cu src/poly/kernels.cu
-                                         src/poly/kernels_dsv4.cu)
+  add_library(strata_poly_kernels STATIC src/poly/basinkv.cu src/poly/qwen4.cu src/poly/qwen4_gr_fused.cu
+                                         src/poly/qwen4_lm_head_sm120.cu src/poly/inkling2.cu src/poly/dflash2_poly.cu
+                                         src/poly/kernels.cu src/poly/kernels_dsv4.cu)
   target_include_directories(strata_poly_kernels PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
                                                          ${_strata_gpu_include_directories})
   target_link_libraries(strata_poly_kernels PUBLIC strata_kernels strata_quant
@@ -613,6 +613,17 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
     add_test(NAME poly_qsa_gdn_opt_test COMMAND poly_qsa_gdn_opt_test)
     set_tests_properties(poly_qsa_gdn_opt_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
   endif()
+  # Opt-in fused Qwen4 HC/GR kernels (STRATA_POLY_GR_FUSED=1): FP64 + stock parity, CUDA graph parity, and --bench
+  add_executable(poly_qwen4_gr_fused_test src/poly/qwen4_gr_fused_test.cu src/poly/qwen4_gr_fused.cu src/poly/qwen4.cu src/poly/kernels.cu)
+  target_include_directories(poly_qwen4_gr_fused_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
+                                                              ${_strata_gpu_include_directories})
+  target_link_libraries(poly_qwen4_gr_fused_test PRIVATE strata_kernels ${_strata_gpu_blas_target}
+                                                         ${_strata_gpu_runtime_target})
+  if(TARGET strata_poly_qwen4_opt)
+    target_link_libraries(poly_qwen4_gr_fused_test PRIVATE strata_poly_qwen4_opt)
+  endif()
+  add_test(NAME poly_qwen4_gr_fused_test COMMAND poly_qwen4_gr_fused_test)
+  set_tests_properties(poly_qwen4_gr_fused_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
   # Native strata-poly DFlash2 drafter (dflash2_poly.cu): synthetic causal/non-causal CPU reference parity across
   # BF16/Q8_0/Q4_0, tap-layer bounds validation, graph vs non-graph parity, plus optional real-weight parity & bench.
   add_executable(poly_dflash2_test src/poly/dflash2_poly_test.cu src/poly/dflash2_poly.cu src/poly/kernels.cu)
