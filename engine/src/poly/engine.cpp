@@ -1917,12 +1917,13 @@ void Engine::metal_invalidate_graphs() {
     }
     passes_.clear();
     pass_used_.clear();
+    full_eval_passes_.clear();
     step_passes_.clear();
     step_used_.clear();   // (destroyed with graphs_ above)
     rec_made_.clear();
     tail_ = tail_picks_ = nullptr;
     for (Seq& q : seqs_) {
-        q.heads.clear(); q.passes.clear(); q.pass_used.clear(); q.tail = q.tail_picks = nullptr;
+        q.heads.clear(); q.passes.clear(); q.pass_used.clear(); q.full_eval_passes.clear(); q.tail = q.tail_picks = nullptr;
     }
     recorded_ = false;
     // Force the next GPU-routed call to upload fresh expert addresses, including indirect dependencies.
@@ -2126,6 +2127,8 @@ void Engine::park_bound() {
     for (size_t il = 0; il < layers_.size(); ++il) q.heads[il] = std::exchange(layers_[il].heads, {});
     q.passes = std::exchange(passes_, {});
     q.pass_used = std::exchange(pass_used_, {});
+    q.full_eval_passes = std::exchange(full_eval_passes_, {});
+    full_graph_synced_ = false;
     q.tail = std::exchange(tail_, nullptr);
     q.tail_picks = std::exchange(tail_picks_, nullptr);
     // The fp16 twin of the int8 caches is the sequence's too (Gemma 4's --kv int8).
@@ -2152,6 +2155,8 @@ void Engine::take_bound(int s) {
     for (size_t il = 0; il < layers_.size() && il < q.heads.size(); ++il) layers_[il].heads = std::exchange(q.heads[il], {});
     passes_ = std::exchange(q.passes, {});
     pass_used_ = std::exchange(q.pass_used, {});
+    full_eval_passes_ = std::exchange(q.full_eval_passes, {});
+    full_graph_synced_ = false;
     tail_ = std::exchange(q.tail, nullptr);
     tail_picks_ = std::exchange(q.tail_picks, nullptr);
     // The fp16 twin of the int8 caches (Gemma 4's --kv int8) comes back with the sequence it belongs to.
@@ -3788,6 +3793,7 @@ void Engine::narrow_stage() {
 }
 
 void Engine::end_read() {
+    full_graph_synced_ = false;
     OnCard here(device_, split_);
 #if !defined(STRATA_GPU_METAL)
     if (async_return_ && !freeze_experts_ && !split_ && up_ && n_swap_ > 0) {
@@ -5933,6 +5939,7 @@ void Engine::save_profile() const {
 }
 
 void Engine::reset() {
+    full_graph_synced_ = false;
     OnCard here(device_, split_);
     ck(cudaMemsetAsync(state_, 0, state_n_ * sizeof(float), cs(st_)), "reset");
     pos_ = 0;
@@ -6053,6 +6060,7 @@ void Engine::save_last(uint8_t* dst) {
 }
 
 void Engine::load_state(const uint8_t* src, int64_t pos) {
+    full_graph_synced_ = false;
     if (pos < 0 || pos > opt_.max_context) throw std::logic_error("load_state: the position is outside the context");
     OnCard here(device_, split_);
     sync_st("load state");
@@ -6071,6 +6079,7 @@ void Engine::save_rows(int64_t first, int64_t n, uint8_t* dst) {
 }
 
 void Engine::load_rows(const uint8_t* src, int64_t from, int64_t count, int64_t first, int64_t n) {
+    full_graph_synced_ = false;
     OnCard here(device_, split_);
     load_card_rows(src, from, count, first, n);
     if (next_) next_->load_rows(src + (size_t) count * card_row_bytes(), from, count, first, n);
@@ -10662,6 +10671,7 @@ size_t Engine::drop_recordings() {
     }
     drop_map(passes_);
     pass_used_.clear();
+    drop_map(full_eval_passes_);
     drop_map(step_passes_);
     drop(tail_);
     drop(tail_picks_);
@@ -10669,6 +10679,7 @@ size_t Engine::drop_recordings() {
         for (std::vector<void*>& h : q.heads) drop_all(h);
         drop_map(q.passes);
         q.pass_used.clear();
+        drop_map(q.full_eval_passes);
         drop(q.tail);
         drop(q.tail_picks);
     }
@@ -10845,6 +10856,7 @@ void Engine::trim_step_graphs(size_t keep, bool all) {
 
 // n tokens from pos() through every layer.  The sequence is not longer for it: the caller says by how much.
 void Engine::run(const int32_t* tokens, int n) {
+    full_graph_synced_ = false;
     if (n < 1 || n > rows_) throw std::logic_error("eval takes 1 to max_rows() tokens");
     lock_idle_.store(false, std::memory_order_relaxed);
     if (!block_pass_) mind_card_vram(/*allow_grow=*/false);
@@ -11076,6 +11088,19 @@ void Engine::run(const int32_t* tokens, int n) {
     };
     // Once every layer has shown that, a call's layers are one recording: on an RTX 5090 the card waited 2 to 4
     // microseconds from one layer's recording to the next, four of them a layer.
+    // Under STRATA_POLY_FULL_GRAPH=1, pre-arm Layer::card=1 for architectures with guaranteed card routing so
+    // token 0 captures the whole-pass graph directly without recording throwaway per-layer graphs.
+    if (full_graph_enabled() && card && replay && !bell_ && card_route_supported()) {
+        for (int il = lo_; il < hi_; ++il) {
+            Layer& L = layers_[(size_t) il];
+            if (L.moe && L.card == -1 &&
+                kernels::native_mmvq_ids_supported((int) L.gu_type) &&
+                kernels::native_mmvq_ids_supported((int) L.u_type) &&
+                kernels::native_mmvq_ids_supported((int) L.d_type)) {
+                L.card = 1;
+            }
+        }
+    }
     bool whole = card && replay;
     for (int il = lo_; il < hi_ && whole; ++il) {
         const Layer& L = layers_[(size_t) il];
@@ -11315,6 +11340,7 @@ bool Engine::steps_guesses() const {
 int Engine::step_rows_alone() const { return std::min(rows_, kStageRows - 1); }
 
 void Engine::step(const int* seqs, const int32_t* tokens, int n, const int32_t* guesses) {
+    full_graph_synced_ = false;
     // step_picks() asks this step only: taken first, so a step that throws (KvFull below) leaves no ask for the next
     const bool picks = std::exchange(step_picks_, false) && d_picks_;
     ++step_no_;   // (step_replay()'s clock)
@@ -12050,6 +12076,125 @@ void Engine::carry_in(int64_t from, int n) {
     sync_st("the card before");
 }
 
+bool Engine::full_graph_enabled() noexcept {
+    static const bool on = [] {
+        const char* v = std::getenv("STRATA_POLY_FULL_GRAPH");
+        return v && v[0] == '1';
+    }();
+    return on;
+}
+
+bool Engine::try_eval_full_graph(const int32_t* tokens, bool picks) {
+#if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL)
+    (void) tokens;
+    (void) picks;
+    return false;
+#else
+    const bool was_synced = std::exchange(full_graph_synced_, false);
+    if (!full_graph_enabled() || next_ || pass_ || draft_ || own_blocks() || block_pass_ || !opt_.graphs ||
+        !can_record(1) || opt_.dump || prompt_scratch_ || !all_cached() || image_at(pos_) || bell_on(1)) {
+        return false;
+    }
+    if (pos_ + 1 > opt_.max_context)
+        throw std::runtime_error("the context is full (" + std::to_string(opt_.max_context) + " tokens)");
+    lock_idle_.store(false, std::memory_order_relaxed);
+    mind_card_vram(/*allow_grow=*/false);
+    cover(pos_ + 1);
+    graph_room();
+    if (!all_cached() || rec_off_ > 0 || rec_short_) return false;
+    if (!was_synced) sync_st("eval");
+    moe_left_ = false;
+    moe_left_scale_ = nullptr;
+    reset_call();
+    lock_settle();
+    if (!card_moe(1)) return false;
+
+    for (int il = lo_; il < hi_; ++il) {
+        Layer& L = layers_[(size_t) il];
+        if (!L.fixed) return false;
+        if (!L.moe) continue;
+        if (L.card == -1 && card_route_supported() &&
+            kernels::native_mmvq_ids_supported((int) L.gu_type) &&
+            kernels::native_mmvq_ids_supported((int) L.u_type) &&
+            kernels::native_mmvq_ids_supported((int) L.d_type)) {
+            L.card = 1;
+        }
+        if (L.card != 1) return false;
+    }
+
+    const void* h_extra = nullptr;
+    void* d_extra = nullptr;
+    int extra_words = 0;
+    if (!prepare_step_host_only(tokens, 1, &h_extra, &d_extra, &extra_words)) return false;
+
+    tok_ = tokens;
+    const size_t r_words = (size_t) streams() * (size_t) n_embd_;
+    embed_rows(tokens, pos_, 1, h_r_);
+    h_at_[0] = pos_;
+    h_at_[1] = turn(pos_);
+
+    std::vector<int> key{picks ? 1 : 0};
+    for (int il = lo_; il < hi_; ++il) key.push_back(head_key(il, 1));
+
+    auto it = full_eval_passes_.find(key);
+    void* g = it != full_eval_passes_.end() ? it->second : nullptr;
+    if (!g) {
+        const int at_words = 2 * (int) (sizeof(long long) / 4);
+        auto work = [&] {
+            struct Whole {
+                bool& on;
+                bool pdl;
+                ~Whole() {
+                    on = false;
+                    whole_pdl_scope() = pdl;
+                }
+            } whole_rec{whole_rec_, whole_pdl_scope()};
+            whole_rec_ = true;
+            whole_pdl_scope() = whole_pdl();
+            if (h_extra && d_extra && extra_words > 0) {
+                copy3(h_r_, r_, (int) r_words, h_at_, at_, at_words, h_extra, d_extra, extra_words, st_);
+            } else {
+                copy2(h_r_, r_, (int) r_words, h_at_, at_, at_words, st_);
+            }
+            for (int il = lo_; il < hi_; il = next_layer(il)) {
+                Layer& L = layers_[(size_t) il];
+                layer_head(L, il, 1);
+                if (!L.moe) continue;
+                moe_shared(L, il, 1);
+                moe_card(L, il, 1);
+                layer_tail(L, il, 1);
+            }
+            output_rows(0, 1, xn_);
+            lin(output_, xn_, logits_, 1);
+            finish_logits(logits_, 1);
+            if (picks) {
+                likeliest(logits_, n_vocab_, d_picks_, st_);
+                ck(cudaMemcpyAsync(h_picks_, d_picks_, sizeof(Likeliest), cudaMemcpyDeviceToHost, cs(st_)), "logits");
+            } else {
+                ck(cudaMemcpyAsync(h_logits_, logits_, (size_t) n_vocab_ * sizeof(float), cudaMemcpyDeviceToHost,
+                                   cs(st_)),
+                   "logits");
+            }
+        };
+        g = record(work);
+        if (g) full_eval_passes_[key] = g;
+    }
+    if (g) {
+        on_graph_launch();
+        ck(cudaGraphLaunch((cudaGraphExec_t) g, cs(st_)), "full eval graph");
+    }
+    picks_ = picks;
+    sync_st("eval");
+    for (int il = lo_; il < hi_; il = next_layer(il))
+        stats_.gpu_experts += layers_[(size_t) il].moe ? n_used_ : 0;
+    on_eval_done(pos_, 1);
+    pos_ += 1;
+    stats_.tokens += 1;
+    full_graph_synced_ = true;
+    return true;
+#endif
+}
+
 void Engine::eval(const int32_t* tokens, int n, bool want_logits) {
     const bool picks = !next_ && std::exchange(eval_picks_, false) && want_logits && n == 1 && d_picks_;
     OnCard here(device_, split_);
@@ -12059,6 +12204,8 @@ void Engine::eval(const int32_t* tokens, int n, bool want_logits) {
         ~WantsLogits() { flag = prev; }
     } wants_logits{eval_wants_logits_, eval_wants_logits_};
     eval_wants_logits_ = want_logits;
+    if (n == 1 && want_logits && try_eval_full_graph(tokens, picks)) return;
+    full_graph_synced_ = false;
     try {
         run(tokens, n);
     } catch (...) {
@@ -12236,6 +12383,7 @@ void Engine::layer_pack(int il, const Pack& p, float* rows) {
 // the layer's state is what save_state() would find there, and it is copied before the next call changes it.
 bool Engine::read(const int32_t* tokens, int n, const Mark* marks, int n_marks,
                   const std::function<bool(int, int)>* turn, const CoRead* co, int n_co) {
+    full_graph_synced_ = false;
     finish_async_loan_return(true);
     struct InReadGuard {
         bool& flag;
@@ -12772,6 +12920,7 @@ unsigned Engine::snap_tokens(int t) const {
 // written again when the position gets its real token.  So they leave the state as it was after tokens of the
 // window (snap_, snap_tokens()), and keep() puts back the one after the last token that was right.
 void Engine::window(const int32_t* tokens, int t) {
+    full_graph_synced_ = false;
     const bool picks = !next_ && std::exchange(eval_picks_, false) && d_picks_;
     const bool want_fuse = !next_ && std::exchange(fuse_draft_, false);
     fused_draft_ready_ = false;
@@ -12880,6 +13029,7 @@ void Engine::took_way(int t, double ms) {
 }
 
 void Engine::keep(int n) {
+    full_graph_synced_ = false;
     if (n < 1 || n > win_) throw std::logic_error("keep takes 1 to the window's tokens");
     OnCard here(device_, split_);
     // The next card reads the window's rows again for the tokens it puts through its layers again: a right token's
@@ -13025,6 +13175,7 @@ void Engine::guess_block(int32_t token) {
 }
 
 int32_t Engine::draft(int32_t token, int i, float* prob) {
+    full_graph_synced_ = false;
     if (next_) return next_->draft(token, i, prob);   // the last card has the draft block
     OnCard here(device_, split_);
     if (!draft_ && !block_guess_) throw std::logic_error("draft: this model has no block that guesses ahead");

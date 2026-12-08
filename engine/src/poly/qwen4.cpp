@@ -1563,8 +1563,25 @@ void Qwen4::begin_step(const int32_t* tokens, int n) {
         if (!df2_in_replay_) df2_early_n_ = 0;
     }
     if (!has_ple_ || !runs(ple_layer_)) return;
-    prepare_ple(tokens, n, n >= kStageRows, n < kStageRows);
+    prepare_ple(tokens, n, n >= kStageRows, n < kStageRows, /*upload_gpu=*/true);
     ple_prepared_rows_ = n;
+}
+
+bool Qwen4::prepare_step_host_only(const int32_t* tokens, int n, const void** h_extra, void** d_extra,
+                                   int* extra_words) {
+    if (df2_ && df2_pending_n_ > 0 && !df2_in_replay_) flush_df2_pending();
+    if (!has_ple_ || !runs(ple_layer_)) {
+        if (h_extra) *h_extra = nullptr;
+        if (d_extra) *d_extra = nullptr;
+        if (extra_words) *extra_words = 0;
+        return true;
+    }
+    prepare_ple(tokens, n, /*async_stream=*/false, /*direct_metal=*/false, /*upload_gpu=*/false);
+    ple_prepared_rows_ = n;
+    if (h_extra) *h_extra = h_ple_emb_;
+    if (d_extra) *d_extra = ple_emb_;
+    if (extra_words) *extra_words = n * ple_dim_;
+    return true;
 }
 
 // ---- Fused Gated Residual ----
@@ -1691,7 +1708,7 @@ void Qwen4::gr_read_after_write(const GrWeights& w, float* r_io, const float* bl
 
 // ---- PLE N-gram Engram (blk.1) ----
 
-void Qwen4::prepare_ple(const int32_t* tokens, int n, bool async_stream, bool direct_metal) {
+void Qwen4::prepare_ple(const int32_t* tokens, int n, bool async_stream, bool direct_metal, bool upload_gpu) {
     if (!has_ple_ || !runs(ple_layer_) || n <= 0) return;
     if (ple_inflight_) {
         ck(cudaEventSynchronize((cudaEvent_t) ev_ple_), "ple sync");
@@ -1813,7 +1830,7 @@ void Qwen4::prepare_ple(const int32_t* tokens, int n, bool async_stream, bool di
     if (n >= 4 && workers_) workers_->run(n, dequant_tok);
     else for (int t = 0; t < n; ++t) dequant_tok(t);
 
-    if (direct_dst) {
+    if (direct_dst || !upload_gpu) {
         ple_inflight_ = false;
         ple_wait_needed_ = false;
         return;

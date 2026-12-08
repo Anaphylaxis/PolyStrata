@@ -285,7 +285,7 @@ int most_likely(const float* logits, int n);
 /// Prevents stale incremental objects compiled against an older engine.hpp from silently linking with shifted
 /// Options/Engine fields or wrong vtable slots (issues #439, #448, #492).
 /// Bump kPolyEngineAbiRev whenever virtual methods on Engine or same-size fields in Options/Engine are reordered.
-constexpr uint32_t kPolyEngineAbiRev = 11;
+constexpr uint32_t kPolyEngineAbiRev = 12;
 
 struct PolyOptionsAbiLayout {
     size_t opt_size;
@@ -800,6 +800,23 @@ protected:
     }
     bool moe_left_ = false;
     const float* moe_left_scale_ = nullptr;
+    /// Opt-in single whole-model CUDA graph for full-VRAM decode (STRATA_POLY_FULL_GRAPH=1, default OFF).
+    static bool full_graph_enabled() noexcept;
+    /// True: route_card() always succeeds for this architecture, so full-VRAM passes may pre-arm Layer::card=1
+    /// before token 0 instead of recording throwaway per-layer graphs.
+    virtual bool card_route_supported() const { return false; }
+    /// Opt-in host-only step preparation (no eager H2D copy or event record) for single whole-model graph capture.
+    /// Returns true when the architecture populated any host-pinned buffer (*h_extra -> *d_extra, *extra_words 32-bit
+    /// words) to be uploaded inside the captured graph via copy3; false falls back to the standard eval() path.
+    virtual bool prepare_step_host_only(const int32_t* tokens, int n, const void** h_extra, void** d_extra,
+                                        int* extra_words) {
+        (void) tokens;
+        (void) n;
+        (void) h_extra;
+        (void) d_extra;
+        (void) extra_words;
+        return false;
+    }
     /// False: nothing on the host reads this call's router scores and experts' input (h_rl_, h_x_), so moe_router()
     /// leaves them on the card.
     virtual bool router_rows_to_host(int n) const {
@@ -955,6 +972,7 @@ protected:
     void start_swaps();
     void plan_ahead(Layer& L, int il);
     void run(const int32_t* tokens, int n);
+    bool try_eval_full_graph(const int32_t* tokens, bool picks);
     bool pick_way(int t);
     void took_way(int t, double ms);
     void layer(int il, int n);
@@ -1247,6 +1265,8 @@ protected:
     size_t pass_graph_cap_ = 0;                        ///< 0: unbounded; >0: bounded GraphLru cap on passes_
     void evict_pass_graphs(size_t max_keep);
     double probe_h2d_gbps();
+    std::map<std::vector<int>, void*> full_eval_passes_;  ///< STRATA_POLY_FULL_GRAPH=1: H2D + layers + output + logits
+    bool full_graph_synced_ = false;                      ///< true only immediately after full_eval_passes_ sync_st()
     /// step()'s layers and logits recorded as one: by its rows, each row's sequence, guess and head_key()s
     std::map<std::vector<int>, void*> step_passes_;
     /// step_replay()'s recordings: the step that last launched each one (step_no_)
@@ -1387,6 +1407,7 @@ protected:
         std::vector<std::vector<void*>> heads;   ///< Layer::heads, by layer
         std::map<std::vector<int>, void*> passes;
         std::map<std::vector<int>, uint64_t> pass_used;
+        std::map<std::vector<int>, void*> full_eval_passes;
         void* tail = nullptr;
         void* tail_picks = nullptr;
         // A sequence's own fp16 twin of its int8 caches (Gemma 4's --kv int8), and the halves of it that have

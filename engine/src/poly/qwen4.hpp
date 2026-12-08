@@ -76,6 +76,12 @@ protected:
     bool bell_early_ring() const override { return bells_on_; }
     bool router_rows_to_host(int) const override { return !(whole_rec_ && bells_on_); }
     bool whole_pdl() const override { return true; }
+    bool card_route_supported() const override { return true; }
+    bool router_rows_to_host(int) const override {
+        return !(full_graph_enabled() && whole_rec_ && !bell_);
+    }
+    bool prepare_step_host_only(const int32_t* tokens, int n, const void** h_extra, void** d_extra,
+                                int* extra_words) override;
     bool router_bf16() const override { return true; }
     bool plain_router() const override { return ahead_slots_ > 0; }
     void router_scores(const Layer& L, int n) override;
@@ -292,7 +298,8 @@ private:
                       float* out_mixed, void* out_xq, float* out_inj, int n);
     void gr_finish(const GrWeights& w, bool q_first, float* out_mixed, void* out_xq, float* out_inj, int n);
 
-    void prepare_ple(const int32_t* tokens, int n, bool async_stream, bool direct_metal = false);
+    void prepare_ple(const int32_t* tokens, int n, bool async_stream, bool direct_metal = false,
+                     bool upload_gpu = true);
 #if !defined(STRATA_GPU_METAL)   // the --ple-direct reader's read-ahead (the reader is not on Metal)
     /// The direct PLE reader's rows of `token` at `pos`, the verify window's token at pos - pos_, asked for while
     /// the guesses after it are drafted: the reads land in the reader's row cache, and the window's own read in
