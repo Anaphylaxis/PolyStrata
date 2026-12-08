@@ -11,7 +11,7 @@ A number or a word is set like any environment variable, for example `STRATA_KVA
 (`terminal/strata-<model>.json`), which the server passes to the engine. The Strata project's Terminal writes it there with
 `strata launch --set NAME=value`.
 
-## Switches you can turn on (391)
+## Switches you can turn on (396)
 
 Off unless you set them. The last column says where each one is described.
 
@@ -271,17 +271,22 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_POLY_BATCH_KV_F16` | on / off | NVIDIA and AMD | - |
 | `STRATA_POLY_BELL_MULTI` | on / off | NVIDIA and AMD | - |
 | `STRATA_POLY_CPU_IQ8` | on / off | NVIDIA and AMD | - |
+| `STRATA_POLY_DENSE_TC` | on / off | NVIDIA and AMD | - |
+| `STRATA_POLY_DENSE_TC_MIN_N` | number | NVIDIA and AMD | - |
 | `STRATA_POLY_DF2_EARLY_COMMIT` | on / off | NVIDIA and AMD | - |
 | `STRATA_POLY_DF2_FUSED_TOPK` | on / off | NVIDIA and AMD | - |
 | `STRATA_POLY_DF2_PDL` | on / off | NVIDIA and AMD | - |
 | `STRATA_POLY_FDEC_XOR` | on / off | NVIDIA and AMD | - |
+| `STRATA_POLY_FULL_GRAPH` | on / off | NVIDIA and AMD | - |
 | `STRATA_POLY_GDN_PROMPT` | on / off | NVIDIA and AMD | - |
 | `STRATA_POLY_GR_FAST` | on / off | NVIDIA and AMD | - |
+| `STRATA_POLY_GR_FUSED` | on / off | NVIDIA and AMD | - |
 | `STRATA_POLY_LM_HEAD_SM120` | on / off | NVIDIA | - |
 | `STRATA_POLY_MOE_FUSED` | on / off | NVIDIA and AMD | - |
 | `STRATA_POLY_NVFP4_FAST` | on / off | NVIDIA | - |
 | `STRATA_POLY_PASS_GRAPHS` | number | NVIDIA and AMD | - |
 | `STRATA_POLY_PIN_WORKERS` | on / off | NVIDIA and AMD | [GLM.md](GLM.md) |
+| `STRATA_POLY_PREFILL_FAST` | on / off | NVIDIA and AMD | - |
 | `STRATA_POLY_STAGE_NEXT` | on / off | NVIDIA and AMD | - |
 | `STRATA_POLY_STAGE_RING` | on / off | NVIDIA and AMD | [inkling.md](models/inkling.md) |
 | `STRATA_POLY_STREAM_STAGE` | number | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |

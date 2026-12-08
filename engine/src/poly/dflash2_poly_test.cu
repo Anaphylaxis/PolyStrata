@@ -1033,6 +1033,7 @@ bool run_synthetic_suite() {
 #endif
             cudaFree(d_phead);
 
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
             // Test warm_commit() + commit_after() (with extra rejected rows!) vs standard draft() bit-exact parity
             {
                 ScopedEnv env_pdl("STRATA_POLY_DF2_PDL", "1");
@@ -1117,6 +1118,7 @@ bool run_synthetic_suite() {
                 std::fprintf(stderr, "[PASS] warm_commit + commit_after (n=%d, kept=%d, 2 rejected): bit-exact parity\n",
                              n_new + 2, n_new);
             }
+#endif
 
             // Safetensors hardening: overlapping tensor byte ranges & byte-length mismatch MUST be rejected
             {

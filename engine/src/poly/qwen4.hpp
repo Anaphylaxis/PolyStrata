@@ -74,11 +74,10 @@ protected:
     bool bells() const override { return bells_on_; }
     bool bell_optin() const override { return bells_on_; }
     bool bell_early_ring() const override { return bells_on_; }
-    bool router_rows_to_host(int) const override { return !(whole_rec_ && bells_on_); }
     bool whole_pdl() const override { return true; }
     bool card_route_supported() const override { return true; }
     bool router_rows_to_host(int) const override {
-        return !(full_graph_enabled() && whole_rec_ && !bell_);
+        return !(whole_rec_ && (bells_on_ || (full_graph_enabled() && !bell_)));
     }
     bool prepare_step_host_only(const int32_t* tokens, int n, const void** h_extra, void** d_extra,
                                 int* extra_words) override;

@@ -5028,12 +5028,15 @@ void Engine::load(const Options& o) {
     if (trim_stack_) {
         size_t old_stack = 0;
         if (cudaDeviceGetLimit(&old_stack, cudaLimitStackSize) == cudaSuccess) {
-            const size_t target_stack = kPolyMaxKernelStackBytes > 0 ? kPolyMaxKernelStackBytes : size_t(256);
-            if (target_stack > 0 && target_stack < old_stack) {
+            const size_t target_stack = kPolyMaxKernelStackBytes;
+            if (target_stack == 0) {
+                std::fprintf(stderr,
+                             "strata-poly: STRATA_POLY_TRIM_STACK: cuobjdump absent at build time; keeping GPU stack limit %zu B/thread\n",
+                             old_stack);
+            } else if (target_stack < old_stack) {
                 if (cudaDeviceSetLimit(cudaLimitStackSize, target_stack) == cudaSuccess) {
-                    std::fprintf(stderr, "strata-poly: STRATA_POLY_TRIM_STACK: GPU stack limit %zu -> %zu B/thread%s\n",
-                                 old_stack, target_stack,
-                                 kPolyMaxKernelStackBytes > 0 ? "" : " (cuobjdump absent fallback)");
+                    std::fprintf(stderr, "strata-poly: STRATA_POLY_TRIM_STACK: GPU stack limit %zu -> %zu B/thread\n",
+                                 old_stack, target_stack);
                 } else {
                     (void) cudaGetLastError();
                 }
@@ -12215,15 +12218,19 @@ bool Engine::try_eval_full_graph(const int32_t* tokens, bool picks) {
                 layer_tail(L, il, 1);
             }
             output_rows(0, 1, xn_);
-            lin(output_, xn_, logits_, 1);
-            finish_logits(logits_, 1);
-            if (picks) {
-                likeliest(logits_, n_vocab_, d_picks_, st_);
+            if (picks && try_bitplane_picks(xn_, 1, d_picks_)) {
                 ck(cudaMemcpyAsync(h_picks_, d_picks_, sizeof(Likeliest), cudaMemcpyDeviceToHost, cs(st_)), "logits");
             } else {
-                ck(cudaMemcpyAsync(h_logits_, logits_, (size_t) n_vocab_ * sizeof(float), cudaMemcpyDeviceToHost,
-                                   cs(st_)),
-                   "logits");
+                lin(output_, xn_, logits_, 1);
+                finish_logits(logits_, 1);
+                if (picks) {
+                    likeliest(logits_, n_vocab_, d_picks_, st_);
+                    ck(cudaMemcpyAsync(h_picks_, d_picks_, sizeof(Likeliest), cudaMemcpyDeviceToHost, cs(st_)), "logits");
+                } else {
+                    ck(cudaMemcpyAsync(h_logits_, logits_, (size_t) n_vocab_ * sizeof(float), cudaMemcpyDeviceToHost,
+                                       cs(st_)),
+                       "logits");
+                }
             }
         };
         g = record(work);
