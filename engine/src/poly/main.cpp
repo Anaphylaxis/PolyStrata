@@ -864,7 +864,7 @@ struct Session {
                         const bool is_oom = msg.find("out of memory") != std::string::npos ||
                                             msg.find("Out of memory") != std::string::npos ||
                                             msg.find("no VRAM") != std::string::npos;
-                        if (!engine.own_blocks() || !is_oom || use.t <= 1) throw;
+                        if (!engine.has_own_blocks() || !is_oom || use.t <= 1) throw;
                         --use.t;
                         most = std::min(most, use.t);
                         std::fprintf(stderr,

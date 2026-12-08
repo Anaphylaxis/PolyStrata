@@ -491,6 +491,8 @@ public:
     bool drafts() const { return next_ ? next_->drafts() : draft_ || (block_guess_ && (own_blocks() || all_cached())); }
     /// The guesses of a window come out of draft(token, 0, &p) together: asking for one more costs nothing.
     bool guesses_at_once() const { return next_ ? next_->guesses_at_once() : block_guess_; }
+    /// True when the active model family supplies its own block drafter (e.g. DFlash2), independent of all_cached().
+    bool has_own_blocks() const { return next_ ? next_->has_own_blocks() : own_blocks(); }
     /// Ask the next greedy window() (with eval_picks()) to fuse GPU accept + draft block before its single sync.
     void fuse_draft_next() { fuse_draft_ = true; }
     virtual bool can_fuse_draft() const { return false; }

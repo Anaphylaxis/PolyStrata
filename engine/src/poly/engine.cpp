@@ -5104,12 +5104,19 @@ void Engine::load(const Options& o) {
     alloc();
     if (!opt_.profile.empty()) read_profile(opt_.profile, (int) layers_.size(), n_expert_, prior_);
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
-    if (trim_stack_ && kPolyMaxKernelStackBytes > 0) {
+    if (trim_stack_) {
         size_t old_stack = 0;
-        (void) cudaDeviceGetLimit(&old_stack, cudaLimitStackSize);
-        if (cudaDeviceSetLimit(cudaLimitStackSize, kPolyMaxKernelStackBytes) == cudaSuccess) {
-            std::fprintf(stderr, "strata-poly: STRATA_POLY_TRIM_STACK: GPU stack limit %zu -> %zu B/thread\n",
-                         old_stack, (size_t) kPolyMaxKernelStackBytes);
+        if (cudaDeviceGetLimit(&old_stack, cudaLimitStackSize) == cudaSuccess) {
+            const size_t target_stack = kPolyMaxKernelStackBytes > 0 ? kPolyMaxKernelStackBytes : size_t(256);
+            if (target_stack > 0 && target_stack < old_stack) {
+                if (cudaDeviceSetLimit(cudaLimitStackSize, target_stack) == cudaSuccess) {
+                    std::fprintf(stderr, "strata-poly: STRATA_POLY_TRIM_STACK: GPU stack limit %zu -> %zu B/thread%s\n",
+                                 old_stack, target_stack,
+                                 kPolyMaxKernelStackBytes > 0 ? "" : " (cuobjdump absent fallback)");
+                } else {
+                    (void) cudaGetLastError();
+                }
+            }
         } else {
             (void) cudaGetLastError();
         }
