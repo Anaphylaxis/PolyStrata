@@ -15,6 +15,7 @@
 #include "qwen4_kv_nvfp4.hpp"
 #include "qwen4_loop.hpp"
 #if !defined(STRATA_GPU_METAL)
+#include "qwen4_lm_head_sm120.hpp"
 #include "strata/ngram/ple_reader.hpp"
 #endif
 
@@ -88,6 +89,8 @@ protected:
     void begin_step(const int32_t* tokens, int n) override;
 #if !defined(STRATA_GPU_METAL)
     bool pick_guess(Likeliest* out) override;   // the 2-bit draft head (STRATA_QWEN4_DRAFT_HEAD2=1); not on Metal
+    void prepare_lm_head() override;            // opt-in STRATA_POLY_LM_HEAD_SM120=1 bit-plane LM head
+    bool try_bitplane_picks(const float* h, int rows, Likeliest* out) override;
     void read_begins(const int32_t* tokens, int n) override;   // --ple-direct's prompt read-ahead; not on Metal
 #endif
     void on_copy_seq(int from, int to) override;
@@ -399,6 +402,9 @@ private:
     void* head2_ = nullptr;          ///< the output matrix's 2-bit copy for the draft block's guesses (pick_guess())
     void* head2_scratch_ = nullptr;
     int head2_rows_ = 0;
+#if !defined(STRATA_GPU_METAL)
+    Q4BitplaneHead* lm_head_sm120_ = nullptr;   ///< opt-in 4-bit bit-plane LM head (STRATA_POLY_LM_HEAD_SM120=1)
+#endif
     std::string draft_vocab_file_;   ///< opt-in curated draft vocabulary path (--draft-vocab-file / STRATA_QWEN4_DRAFT_VOCAB_FILE)
     std::vector<int32_t> draft_vocab_ids_;   ///< validated int32 token IDs from draft_vocab_file_ (empty = off)
     bool draft_head_q4_ = false;     ///< opt-in 4-bit (Q4_0) draft LM head (--draft-head-q4 / STRATA_QWEN4_DRAFT_HEAD_Q4=1)

@@ -4187,4 +4187,80 @@ void q4_attend_nvfp4(const float* q, const uint8_t* k_nvfp4, const uint8_t* v_nv
     launched("q4_attend_nvfp4_batch");
 }
 
+// ---- 9. Opt-in Batched FP16 KV Append (STRATA_POLY_BATCH_KV_F16=1, ported from upstream 744b5d74b) ----
+
+bool q4_batch_kv_f16_enabled() {
+    static const bool on = [] {
+        const char* v = std::getenv("STRATA_POLY_BATCH_KV_F16");
+        return v != nullptr && v[0] == '1';
+    }();
+    return on;
+}
+
+__global__ void q4_kv_append_f16_steps_kernel(
+        half* __restrict__ keys, half* __restrict__ vals,
+        const float* __restrict__ k, const float* __restrict__ v,
+        int kv_stride, int64_t pos_base, int ring,
+        const long long* __restrict__ at, int t_off,
+        half* __restrict__ h_keys, half* __restrict__ h_vals) {
+    const int d = (int) blockIdx.x * (int) blockDim.x + (int) threadIdx.x;
+    if (d >= kv_stride) return;
+    const int t = t_off + (int) blockIdx.y;
+    const int64_t p = (at != nullptr ? (int64_t) (*at) : pos_base) + (int64_t) t;
+    const int64_t dst_row = (ring > 0) ? (p % ring) : p;
+    const size_t src_idx = (size_t) t * (size_t) kv_stride + (size_t) d;
+    const size_t dst_idx = (size_t) dst_row * (size_t) kv_stride + (size_t) d;
+    const half hk = __float2half(k[src_idx]);
+    const half hv = __float2half(v[src_idx]);
+    keys[dst_idx] = hk;
+    vals[dst_idx] = hv;
+    if (h_keys != nullptr && h_vals != nullptr) {
+        const size_t h_idx = (size_t) p * (size_t) kv_stride + (size_t) d;
+        h_keys[h_idx] = hk;
+        h_vals[h_idx] = hv;
+    }
+}
+
+void q4_kv_append_f16_steps(uint16_t* keys, uint16_t* vals, const float* k, const float* v,
+                            int kv_stride, int64_t pos, int rows, int ring, void* stream,
+                            const long long* at, uint16_t* h_keys, uint16_t* h_vals) {
+    if (rows <= 0 || kv_stride <= 0) return;
+    constexpr int kThreads = 256;
+    constexpr int kMaxGridY = 32768;
+    const unsigned gx = (unsigned) ((kv_stride + kThreads - 1) / kThreads);
+    for (int t0 = 0; t0 < rows; t0 += kMaxGridY) {
+        const int n_chunk = (rows - t0 < kMaxGridY) ? (rows - t0) : kMaxGridY;
+        const dim3 grid(gx, (unsigned) n_chunk);
+        q4_kv_append_f16_steps_kernel<<<grid, kThreads, 0, cs(stream)>>>(
+            reinterpret_cast<half*>(keys), reinterpret_cast<half*>(vals), k, v,
+            kv_stride, pos, ring, at, t0,
+            reinterpret_cast<half*>(h_keys), reinterpret_cast<half*>(h_vals));
+    }
+    launched("q4_kv_append_f16_steps");
+}
+
+__global__ void q4_kv_append_f16_seqs_kernel(
+        const float* __restrict__ k, const float* __restrict__ v,
+        const Q4KvF16Seqs seqs, const long long* __restrict__ at,
+        int kv_stride) {
+    const int d = (int) blockIdx.x * (int) blockDim.x + (int) threadIdx.x;
+    if (d >= kv_stride) return;
+    const int t = (int) blockIdx.y;
+    const int64_t dst_row = (int64_t) at[2 * t];
+    const size_t src_idx = (size_t) t * (size_t) kv_stride + (size_t) d;
+    const size_t dst_idx = (size_t) dst_row * (size_t) kv_stride + (size_t) d;
+    reinterpret_cast<half*>(seqs.keys[t])[dst_idx] = __float2half(k[src_idx]);
+    reinterpret_cast<half*>(seqs.vals[t])[dst_idx] = __float2half(v[src_idx]);
+}
+
+void q4_kv_append_f16_seqs(const float* k, const float* v, const Q4KvF16Seqs& seqs,
+                           const long long* at, int kv_stride, int rows, void* stream) {
+    if (rows <= 0 || kv_stride <= 0) return;
+    if (rows > Q4KvF16Seqs::kMax) throw std::invalid_argument("q4_kv_append_f16_seqs: too many rows");
+    constexpr int kThreads = 256;
+    const dim3 grid((unsigned) ((kv_stride + kThreads - 1) / kThreads), (unsigned) rows);
+    q4_kv_append_f16_seqs_kernel<<<grid, kThreads, 0, cs(stream)>>>(k, v, seqs, at, kv_stride);
+    launched("q4_kv_append_f16_seqs");
+}
+
 }  // namespace strata::poly

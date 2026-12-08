@@ -69,6 +69,12 @@ void Qwen4::begin_pass() {
     head2_ = nullptr;
     head2_scratch_ = nullptr;
     head2_rows_ = 0;
+#if !defined(STRATA_GPU_METAL)
+    if (lm_head_sm120_) {
+        q4_lm_head_sm120_destroy(lm_head_sm120_);
+        lm_head_sm120_ = nullptr;
+    }
+#endif
     mtp_dvocab_ = nullptr;
     mtp_head_q4_ = nullptr;
     mtp_head_q4_act_ = nullptr;
@@ -99,6 +105,12 @@ Qwen4::~Qwen4() {
                      "%llu bytes, collect waited %.1f ms\n",
                      (unsigned long long) s.requests, (unsigned long long) s.cache_hits, (unsigned long long) s.reads,
                      (unsigned long long) s.bytes, s.wait_us / 1000.0);
+    }
+#endif
+#if !defined(STRATA_GPU_METAL)
+    if (lm_head_sm120_) {
+        q4_lm_head_sm120_destroy(lm_head_sm120_);
+        lm_head_sm120_ = nullptr;
     }
 #endif
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)
@@ -750,6 +762,47 @@ bool Qwen4::pick_guess(Likeliest* out) {
     }
 #endif
     return false;
+}
+
+void Qwen4::prepare_lm_head() {
+#if !defined(STRATA_GPU_SYCL)
+    if (!q4_lm_head_sm120_enabled() || !output_.p || output_.scale != 1.0f) return;
+    if (output_.n_in <= 0 || output_.n_out <= 0 || (output_.n_in & 255) != 0) return;
+    const int t = (int) output_.type;
+    const size_t est = q4_lm_head_sm120_estimate_bytes(t, output_.n_in, output_.n_out);
+    if (est == 0) return;
+    sync_st("lm head sm120");
+    size_t free_b = 0, total_b = 0;
+    if (cudaMemGetInfo(&free_b, &total_b) != cudaSuccess) {
+        (void) cudaGetLastError();
+        return;
+    }
+    constexpr size_t kGuardBytes = size_t(512) << 20;
+    if (free_b < est + kGuardBytes) {
+        std::fprintf(stderr,
+                     "strata-poly: qwen4: STRATA_POLY_LM_HEAD_SM120=1 skipped (need %.0f MiB + 512 MiB guard, %.0f MiB free)\n",
+                     est / 1048576.0, free_b / 1048576.0);
+        return;
+    }
+    lm_head_sm120_ = q4_lm_head_sm120_create(t, output_.p, output_.n_in, output_.n_out);
+    if (lm_head_sm120_) {
+        std::fprintf(stderr,
+                     "strata-poly: qwen4: STRATA_POLY_LM_HEAD_SM120=1 active (type=%d, %dx%d, %.1f MiB bit-plane)\n",
+                     t, output_.n_out, output_.n_in, q4_lm_head_sm120_bytes(lm_head_sm120_) / 1048576.0);
+    }
+#endif
+}
+
+bool Qwen4::try_bitplane_picks(const float* h, int rows, Likeliest* out) {
+#if !defined(STRATA_GPU_SYCL)
+    if (!lm_head_sm120_ || !h || !out || rows < 1 || rows > 16 || opt_.dump || output_.scale != 1.0f)
+        return false;
+    kernels::native_quantize_q8_1(h, xq_, output_.n_in, rows, st_);
+    return q4_lm_head_sm120_pick_likeliest(lm_head_sm120_, xq_, rows, out, st_);
+#else
+    (void) h; (void) rows; (void) out;
+    return false;
+#endif
 }
 #endif
 
@@ -2200,11 +2253,29 @@ void Qwen4::attn_store(Block& B, CacheSlot& S, int64_t pos, int n, bool kv_proj_
             store_q8(v_, S.v_codes, S.v_scales, kv_stride, pos, n, st_, kv_rs_);
         }
     } else if (at) {
+#if !defined(STRATA_GPU_METAL)
+        if (q4_batch_kv_f16_enabled()) {
+            q4_kv_append_f16_steps(S.keys, S.vals, k_, v_, kv_stride, pos, n, 0, st_, at);
+        } else {
+            store_f16_at(k_, S.keys, kv_stride, at, n, 0, st_);
+            store_f16_at(v_, S.vals, kv_stride, at, n, 0, st_);
+        }
+#else
         store_f16_at(k_, S.keys, kv_stride, at, n, 0, st_);
         store_f16_at(v_, S.vals, kv_stride, at, n, 0, st_);
+#endif
     } else {
+#if !defined(STRATA_GPU_METAL)
+        if (q4_batch_kv_f16_enabled()) {
+            q4_kv_append_f16_steps(S.keys, S.vals, k_, v_, kv_stride, pos, n, 0, st_);
+        } else {
+            store_f16(k_, S.keys, kv_stride, pos, n, st_);
+            store_f16(v_, S.vals, kv_stride, pos, n, st_);
+        }
+#else
         store_f16(k_, S.keys, kv_stride, pos, n, st_);
         store_f16(v_, S.vals, kv_stride, pos, n, st_);
+#endif
     }
 }
 
@@ -2347,6 +2418,41 @@ void Qwen4::store_ring(CacheSlot& B, int64_t pos, int n, const float* ks, const 
             const int p0 = (int) (r0 % ring);
             const float* kf = ks + (size_t) s0 * kv_stride;
             const float* vf = vs + (size_t) s0 * kv_stride;
+#if !defined(STRATA_GPU_METAL)
+            if (q4_batch_kv_f16_enabled()) {
+#if !defined(STRATA_USE_HIP)
+                q4_kv_append_f16_steps(B.keys, B.vals, kf, vf, kv_stride, r0, step, ring, st_, nullptr,
+                                       B.h_keys, B.h_vals);
+#else
+                q4_kv_append_f16_steps(B.keys, B.vals, kf, vf, kv_stride, r0, step, ring, st_);
+                if (B.h_keys) {
+                    if (p0 + step <= ring) {
+                        ck(cudaMemcpyAsync((uint8_t*) B.h_keys + (size_t) r0 * row,
+                                           (const uint8_t*) B.keys + (size_t) p0 * row, (size_t) step * row,
+                                           cudaMemcpyDeviceToHost, cs(st_)), "kv d2h keys");
+                        ck(cudaMemcpyAsync((uint8_t*) B.h_vals + (size_t) r0 * row,
+                                           (const uint8_t*) B.vals + (size_t) p0 * row, (size_t) step * row,
+                                           cudaMemcpyDeviceToHost, cs(st_)), "kv d2h vals");
+                    } else {
+                        const int n1 = ring - p0, n2 = step - n1;
+                        ck(cudaMemcpyAsync((uint8_t*) B.h_keys + (size_t) r0 * row,
+                                           (const uint8_t*) B.keys + (size_t) p0 * row, (size_t) n1 * row,
+                                           cudaMemcpyDeviceToHost, cs(st_)), "kv d2h keys 1");
+                        ck(cudaMemcpyAsync((uint8_t*) B.h_keys + (size_t) (r0 + n1) * row,
+                                           (const uint8_t*) B.keys, (size_t) n2 * row,
+                                           cudaMemcpyDeviceToHost, cs(st_)), "kv d2h keys 2");
+                        ck(cudaMemcpyAsync((uint8_t*) B.h_vals + (size_t) r0 * row,
+                                           (const uint8_t*) B.vals + (size_t) p0 * row, (size_t) n1 * row,
+                                           cudaMemcpyDeviceToHost, cs(st_)), "kv d2h vals 1");
+                        ck(cudaMemcpyAsync((uint8_t*) B.h_vals + (size_t) (r0 + n1) * row,
+                                           (const uint8_t*) B.vals, (size_t) n2 * row,
+                                           cudaMemcpyDeviceToHost, cs(st_)), "kv d2h vals 2");
+                    }
+                }
+#endif
+                continue;
+            }
+#endif
             if (p0 + step <= ring) {
                 store_f16(kf, B.keys, kv_stride, p0, step, st_);
                 store_f16(vf, B.vals, kv_stride, p0, step, st_);
@@ -3204,14 +3310,41 @@ void Qwen4::attn_rows(Block& B, CacheSlot& S, int, int n) {
         }
     }
 
+#if !defined(STRATA_GPU_METAL)
+    const bool batch_kv_f16 = ring == 0 && !nv4 && !q4 && !q8 && n <= Q4KvF16Seqs::kMax && q4_batch_kv_f16_enabled();
+    if (batch_kv_f16) {
+        Q4KvF16Seqs kv_seqs{};
+        for (int i = 0, m; i < n; i += m) {
+            const Row& r = rows_of_[i];
+            const long long* ai = at + 2 * i;
+            m = i + 1 < n && rows_of_[i + 1].seq == r.seq ? 2 : 1;
+            head_norm_rope(qg_ + 2 * (size_t) i * hq, 2 * head_dim_, fp(B.q_norm), q_ + (size_t) i * hq, head_dim_,
+                           n_head_, n_rot_, theta_scale_, 0, m, rms_eps_, st_, nullptr, nullptr, sections_, ai + 1);
+            head_norm_rope(kraw_ + (size_t) i * kv, head_dim_, fp(B.k_norm), k_ + (size_t) i * kv, head_dim_,
+                           n_kv_, n_rot_, theta_scale_, 0, m, rms_eps_, st_, nullptr, nullptr, sections_, ai + 1);
+            uint16_t* kc = (uint16_t*) seq_buf(r.seq, S.keys);
+            uint16_t* vc = (uint16_t*) seq_buf(r.seq, S.vals);
+            for (int j = 0; j < m; ++j) {
+                kv_seqs.keys[i + j] = kc;
+                kv_seqs.vals[i + j] = vc;
+            }
+        }
+        q4_kv_append_f16_seqs(k_, v_, kv_seqs, at, (int) kv, n, st_);
+    }
+#else
+    const bool batch_kv_f16 = false;
+#endif
+
     for (int i = 0, m; i < n; i += m) {
         const Row& r = rows_of_[i];
         const long long* ai = at + 2 * i;
         m = i + 1 < n && rows_of_[i + 1].seq == r.seq ? 2 : 1;
-        head_norm_rope(qg_ + 2 * (size_t) i * hq, 2 * head_dim_, fp(B.q_norm), q_ + (size_t) i * hq, head_dim_,
-                       n_head_, n_rot_, theta_scale_, 0, m, rms_eps_, st_, nullptr, nullptr, sections_, ai + 1);
-        head_norm_rope(kraw_ + (size_t) i * kv, head_dim_, fp(B.k_norm), k_ + (size_t) i * kv, head_dim_,
-                       n_kv_, n_rot_, theta_scale_, 0, m, rms_eps_, st_, nullptr, nullptr, sections_, ai + 1);
+        if (!batch_kv_f16) {
+            head_norm_rope(qg_ + 2 * (size_t) i * hq, 2 * head_dim_, fp(B.q_norm), q_ + (size_t) i * hq, head_dim_,
+                           n_head_, n_rot_, theta_scale_, 0, m, rms_eps_, st_, nullptr, nullptr, sections_, ai + 1);
+            head_norm_rope(kraw_ + (size_t) i * kv, head_dim_, fp(B.k_norm), k_ + (size_t) i * kv, head_dim_,
+                           n_kv_, n_rot_, theta_scale_, 0, m, rms_eps_, st_, nullptr, nullptr, sections_, ai + 1);
+        }
         if (ring > 0) {
             store_ring(S, r.pos, m, k_ + (size_t) i * kv, v_ + (size_t) i * kv);
             if (B.idx_block > 0 && r.pos + m > qsa_dense_limit(B.idx_block))
@@ -3248,8 +3381,10 @@ void Qwen4::attn_rows(Block& B, CacheSlot& S, int, int n) {
         } else {
             kc = (uint16_t*) seq_buf(r.seq, S.keys);
             vc = (uint16_t*) seq_buf(r.seq, S.vals);
-            store_f16_at(k_ + (size_t) i * kv, kc, (int) kv, ai, m, 0, st_);
-            store_f16_at(v_ + (size_t) i * kv, vc, (int) kv, ai, m, 0, st_);
+            if (!batch_kv_f16) {
+                store_f16_at(k_ + (size_t) i * kv, kc, (int) kv, ai, m, 0, st_);
+                store_f16_at(v_ + (size_t) i * kv, vc, (int) kv, ai, m, 0, st_);
+            }
         }
         const int64_t keep = pos_;
         pos_ = r.pos;

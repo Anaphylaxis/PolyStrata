@@ -2784,6 +2784,196 @@ void test_draft_head_q4_and_vocab(cudaStream_t st) {
     fs::remove_all(tmp_dir, ec);
 }
 #endif
+
+#if !defined(STRATA_GPU_METAL)
+void test_batch_kv_f16(std::mt19937& rng, cudaStream_t st) {
+    std::normal_distribution<float> nd(0.0f, 3.5f);
+    const int n_kv = 2, head_dim = 256;
+    const int kv_stride = n_kv * head_dim;
+
+    // 1. Contiguous multi-token append (pos, at == nullptr) vs store_f16
+    {
+        const int cap = 64, pos = 13, rows = 9;
+        std::vector<float> hk((size_t) rows * kv_stride), hv((size_t) rows * kv_stride);
+        for (float& v : hk) v = nd(rng);
+        for (float& v : hv) v = nd(rng);
+
+        float *dk = nullptr, *dv = nullptr;
+        uint16_t *k_ref = nullptr, *v_ref = nullptr, *k_bat = nullptr, *v_bat = nullptr;
+        const size_t pool_bytes = (size_t) cap * kv_stride * sizeof(uint16_t);
+        ck(cudaMalloc(&dk, hk.size() * sizeof(float)), "bkv dk");
+        ck(cudaMalloc(&dv, hv.size() * sizeof(float)), "bkv dv");
+        ck(cudaMalloc(&k_ref, pool_bytes), "bkv k_ref");
+        ck(cudaMalloc(&v_ref, pool_bytes), "bkv v_ref");
+        ck(cudaMalloc(&k_bat, pool_bytes), "bkv k_bat");
+        ck(cudaMalloc(&v_bat, pool_bytes), "bkv v_bat");
+        ck(cudaMemset(k_ref, 0x5A, pool_bytes), "bkv zero");
+        ck(cudaMemset(v_ref, 0x5A, pool_bytes), "bkv zero");
+        ck(cudaMemset(k_bat, 0x5A, pool_bytes), "bkv zero");
+        ck(cudaMemset(v_bat, 0x5A, pool_bytes), "bkv zero");
+        ck(cudaMemcpy(dk, hk.data(), hk.size() * sizeof(float), cudaMemcpyHostToDevice), "bkv h2d k");
+        ck(cudaMemcpy(dv, hv.data(), hv.size() * sizeof(float), cudaMemcpyHostToDevice), "bkv h2d v");
+
+        store_f16(dk, k_ref, kv_stride, pos, rows, st);
+        store_f16(dv, v_ref, kv_stride, pos, rows, st);
+        q4_kv_append_f16_steps(k_bat, v_bat, dk, dv, kv_stride, pos, rows, 0, st);
+
+        std::vector<uint16_t> rk((size_t) cap * kv_stride), rv((size_t) cap * kv_stride);
+        std::vector<uint16_t> bk((size_t) cap * kv_stride), bv((size_t) cap * kv_stride);
+        ck(cudaMemcpyAsync(rk.data(), k_ref, pool_bytes, cudaMemcpyDeviceToHost, st), "bkv d2h rk");
+        ck(cudaMemcpyAsync(rv.data(), v_ref, pool_bytes, cudaMemcpyDeviceToHost, st), "bkv d2h rv");
+        ck(cudaMemcpyAsync(bk.data(), k_bat, pool_bytes, cudaMemcpyDeviceToHost, st), "bkv d2h bk");
+        ck(cudaMemcpyAsync(bv.data(), v_bat, pool_bytes, cudaMemcpyDeviceToHost, st), "bkv d2h bv");
+        ck(cudaStreamSynchronize(st), "bkv sync 1");
+        if (rk != bk || rv != bv) {
+            std::fprintf(stderr, "FAIL: q4_kv_append_f16_steps contiguous mismatch vs store_f16\n");
+            std::exit(1);
+        }
+
+        // 2. Device `at` pointer (CUDA Graph capturable) vs store_f16_at
+        long long* d_at = nullptr;
+        const long long h_at[2] = {29, 29};
+        ck(cudaMalloc(&d_at, sizeof(h_at)), "bkv d_at");
+        ck(cudaMemcpy(d_at, h_at, sizeof(h_at), cudaMemcpyHostToDevice), "bkv h2d at");
+        store_f16_at(dk, k_ref, kv_stride, d_at, rows, 0, st);
+        store_f16_at(dv, v_ref, kv_stride, d_at, rows, 0, st);
+        q4_kv_append_f16_steps(k_bat, v_bat, dk, dv, kv_stride, 0, rows, 0, st, d_at);
+        ck(cudaMemcpyAsync(rk.data(), k_ref, pool_bytes, cudaMemcpyDeviceToHost, st), "bkv d2h rk2");
+        ck(cudaMemcpyAsync(rv.data(), v_ref, pool_bytes, cudaMemcpyDeviceToHost, st), "bkv d2h rv2");
+        ck(cudaMemcpyAsync(bk.data(), k_bat, pool_bytes, cudaMemcpyDeviceToHost, st), "bkv d2h bk2");
+        ck(cudaMemcpyAsync(bv.data(), v_bat, pool_bytes, cudaMemcpyDeviceToHost, st), "bkv d2h bv2");
+        ck(cudaStreamSynchronize(st), "bkv sync 2");
+        if (rk != bk || rv != bv) {
+            std::fprintf(stderr, "FAIL: q4_kv_append_f16_steps device-at mismatch vs store_f16_at\n");
+            std::exit(1);
+        }
+
+        // 3. Ring wrap (+ UVA pinned host pool on CUDA) vs split store_f16 + D2H copy
+        const int ring = 16, r_pos = 27, r_rows = 9;   // wraps 27%16=11 .. 15 then 0 .. 3
+        const int h_cap = 64;
+        const size_t ring_bytes = (size_t) ring * kv_stride * sizeof(uint16_t);
+        const size_t h_bytes = (size_t) h_cap * kv_stride * sizeof(uint16_t);
+        ck(cudaMemset(k_ref, 0x3C, ring_bytes), "bkv ring zero");
+        ck(cudaMemset(v_ref, 0x3C, ring_bytes), "bkv ring zero");
+        ck(cudaMemset(k_bat, 0x3C, ring_bytes), "bkv ring zero");
+        ck(cudaMemset(v_bat, 0x3C, ring_bytes), "bkv ring zero");
+
+        uint16_t *hk_ref = nullptr, *hv_ref = nullptr, *hk_bat = nullptr, *hv_bat = nullptr;
+        ck(cudaMallocHost(&hk_ref, h_bytes), "bkv hk_ref");
+        ck(cudaMallocHost(&hv_ref, h_bytes), "bkv hv_ref");
+        ck(cudaMallocHost(&hk_bat, h_bytes), "bkv hk_bat");
+        ck(cudaMallocHost(&hv_bat, h_bytes), "bkv hv_bat");
+        std::memset(hk_ref, 0x7E, h_bytes);
+        std::memset(hv_ref, 0x7E, h_bytes);
+        std::memset(hk_bat, 0x7E, h_bytes);
+        std::memset(hv_bat, 0x7E, h_bytes);
+
+        const int p0 = r_pos % ring;
+        const int n1 = ring - p0, n2 = r_rows - n1;
+        const size_t row_b = (size_t) kv_stride * sizeof(uint16_t);
+        store_f16(dk, k_ref, kv_stride, p0, n1, st);
+        store_f16(dv, v_ref, kv_stride, p0, n1, st);
+        store_f16(dk + (size_t) n1 * kv_stride, k_ref, kv_stride, 0, n2, st);
+        store_f16(dv + (size_t) n1 * kv_stride, v_ref, kv_stride, 0, n2, st);
+        ck(cudaMemcpyAsync((uint8_t*) hk_ref + (size_t) r_pos * row_b, (const uint8_t*) k_ref + (size_t) p0 * row_b,
+                           (size_t) n1 * row_b, cudaMemcpyDeviceToHost, st), "bkv d2h r1");
+        ck(cudaMemcpyAsync((uint8_t*) hk_ref + (size_t) (r_pos + n1) * row_b, (const uint8_t*) k_ref,
+                           (size_t) n2 * row_b, cudaMemcpyDeviceToHost, st), "bkv d2h r2");
+        ck(cudaMemcpyAsync((uint8_t*) hv_ref + (size_t) r_pos * row_b, (const uint8_t*) v_ref + (size_t) p0 * row_b,
+                           (size_t) n1 * row_b, cudaMemcpyDeviceToHost, st), "bkv d2h v1");
+        ck(cudaMemcpyAsync((uint8_t*) hv_ref + (size_t) (r_pos + n1) * row_b, (const uint8_t*) v_ref,
+                           (size_t) n2 * row_b, cudaMemcpyDeviceToHost, st), "bkv d2h v2");
+
+#if !defined(STRATA_USE_HIP)
+        q4_kv_append_f16_steps(k_bat, v_bat, dk, dv, kv_stride, r_pos, r_rows, ring, st, nullptr, hk_bat, hv_bat);
+#else
+        q4_kv_append_f16_steps(k_bat, v_bat, dk, dv, kv_stride, r_pos, r_rows, ring, st);
+#endif
+        std::vector<uint16_t> rk_r((size_t) ring * kv_stride), rv_r((size_t) ring * kv_stride);
+        std::vector<uint16_t> bk_r((size_t) ring * kv_stride), bv_r((size_t) ring * kv_stride);
+        ck(cudaMemcpyAsync(rk_r.data(), k_ref, ring_bytes, cudaMemcpyDeviceToHost, st), "bkv d2h rk_r");
+        ck(cudaMemcpyAsync(rv_r.data(), v_ref, ring_bytes, cudaMemcpyDeviceToHost, st), "bkv d2h rv_r");
+        ck(cudaMemcpyAsync(bk_r.data(), k_bat, ring_bytes, cudaMemcpyDeviceToHost, st), "bkv d2h bk_r");
+        ck(cudaMemcpyAsync(bv_r.data(), v_bat, ring_bytes, cudaMemcpyDeviceToHost, st), "bkv d2h bv_r");
+        ck(cudaStreamSynchronize(st), "bkv sync 3");
+        if (rk_r != bk_r || rv_r != bv_r) {
+            std::fprintf(stderr, "FAIL: q4_kv_append_f16_steps ring VRAM mismatch\n");
+            std::exit(1);
+        }
+#if !defined(STRATA_USE_HIP)
+        if (std::memcmp(hk_ref, hk_bat, h_bytes) != 0 || std::memcmp(hv_ref, hv_bat, h_bytes) != 0) {
+            std::fprintf(stderr, "FAIL: q4_kv_append_f16_steps pinned host mirror mismatch\n");
+            std::exit(1);
+        }
+#endif
+        cudaFreeHost(hk_ref); cudaFreeHost(hv_ref); cudaFreeHost(hk_bat); cudaFreeHost(hv_bat);
+        cudaFree(d_at); cudaFree(dk); cudaFree(dv);
+        cudaFree(k_ref); cudaFree(v_ref); cudaFree(k_bat); cudaFree(v_bat);
+    }
+
+    // 4. Multi-sequence --batch append (q4_kv_append_f16_seqs) vs per-sequence store_f16_at
+    {
+        const int n_seqs = 5, n_rows = 8, seq_cap = 32;
+        const int row_seq[8] = {0, 0, 1, 2, 2, 3, 4, 4};
+        const long long row_pos[8] = {5, 6, 11, 2, 3, 19, 24, 25};
+        long long h_at[16] = {};
+        for (int i = 0; i < n_rows; ++i) {
+            h_at[2 * i] = row_pos[i];
+            h_at[2 * i + 1] = row_pos[i];
+        }
+        std::vector<float> hk((size_t) n_rows * kv_stride), hv((size_t) n_rows * kv_stride);
+        for (float& v : hk) v = nd(rng);
+        for (float& v : hv) v = nd(rng);
+
+        float *dk = nullptr, *dv = nullptr;
+        long long* d_at = nullptr;
+        ck(cudaMalloc(&dk, hk.size() * sizeof(float)), "bkv seq dk");
+        ck(cudaMalloc(&dv, hv.size() * sizeof(float)), "bkv seq dv");
+        ck(cudaMalloc(&d_at, sizeof(h_at)), "bkv seq at");
+        ck(cudaMemcpy(dk, hk.data(), hk.size() * sizeof(float), cudaMemcpyHostToDevice), "bkv seq h2d k");
+        ck(cudaMemcpy(dv, hv.data(), hv.size() * sizeof(float), cudaMemcpyHostToDevice), "bkv seq h2d v");
+        ck(cudaMemcpy(d_at, h_at, sizeof(h_at), cudaMemcpyHostToDevice), "bkv seq h2d at");
+
+        const size_t sb = (size_t) seq_cap * kv_stride * sizeof(uint16_t);
+        uint16_t *k_ref[5] = {}, *v_ref[5] = {}, *k_bat[5] = {}, *v_bat[5] = {};
+        for (int s = 0; s < n_seqs; ++s) {
+            ck(cudaMalloc(&k_ref[s], sb), "bkv kr"); ck(cudaMalloc(&v_ref[s], sb), "bkv vr");
+            ck(cudaMalloc(&k_bat[s], sb), "bkv kb"); ck(cudaMalloc(&v_bat[s], sb), "bkv vb");
+            ck(cudaMemset(k_ref[s], 0x22, sb), "bkv zero"); ck(cudaMemset(v_ref[s], 0x22, sb), "bkv zero");
+            ck(cudaMemset(k_bat[s], 0x22, sb), "bkv zero"); ck(cudaMemset(v_bat[s], 0x22, sb), "bkv zero");
+        }
+        for (int i = 0, m; i < n_rows; i += m) {
+            m = (i + 1 < n_rows && row_seq[i + 1] == row_seq[i]) ? 2 : 1;
+            const int s = row_seq[i];
+            store_f16_at(dk + (size_t) i * kv_stride, k_ref[s], kv_stride, d_at + 2 * i, m, 0, st);
+            store_f16_at(dv + (size_t) i * kv_stride, v_ref[s], kv_stride, d_at + 2 * i, m, 0, st);
+        }
+        Q4KvF16Seqs seqs{};
+        for (int i = 0; i < n_rows; ++i) {
+            seqs.keys[i] = k_bat[row_seq[i]];
+            seqs.vals[i] = v_bat[row_seq[i]];
+        }
+        q4_kv_append_f16_seqs(dk, dv, seqs, d_at, kv_stride, n_rows, st);
+
+        std::vector<uint16_t> rk((size_t) seq_cap * kv_stride), rv((size_t) seq_cap * kv_stride);
+        std::vector<uint16_t> bk((size_t) seq_cap * kv_stride), bv((size_t) seq_cap * kv_stride);
+        for (int s = 0; s < n_seqs; ++s) {
+            ck(cudaMemcpyAsync(rk.data(), k_ref[s], sb, cudaMemcpyDeviceToHost, st), "bkv seq d2h");
+            ck(cudaMemcpyAsync(rv.data(), v_ref[s], sb, cudaMemcpyDeviceToHost, st), "bkv seq d2h");
+            ck(cudaMemcpyAsync(bk.data(), k_bat[s], sb, cudaMemcpyDeviceToHost, st), "bkv seq d2h");
+            ck(cudaMemcpyAsync(bv.data(), v_bat[s], sb, cudaMemcpyDeviceToHost, st), "bkv seq d2h");
+            ck(cudaStreamSynchronize(st), "bkv seq sync");
+            if (rk != bk || rv != bv) {
+                std::fprintf(stderr, "FAIL: q4_kv_append_f16_seqs mismatch on seq %d\n", s);
+                std::exit(1);
+            }
+            cudaFree(k_ref[s]); cudaFree(v_ref[s]); cudaFree(k_bat[s]); cudaFree(v_bat[s]);
+        }
+        cudaFree(dk); cudaFree(dv); cudaFree(d_at);
+    }
+    std::printf("PASS batch_kv_f16 (contiguous, device-at, ring+host mirror, multi-seq --batch: bitwise exact)\n");
+}
+#endif
 }  // namespace
 
 int main() {
@@ -2808,6 +2998,7 @@ int main() {
     test_loop_adapter_loader(rng, st);
     test_head2_pick(st);
     test_kv_nvfp4(rng, st);
+    test_batch_kv_f16(rng, st);
 #if !defined(STRATA_GPU_SYCL)
     test_draft_head_q4_and_vocab(st);
 #endif

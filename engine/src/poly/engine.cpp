@@ -4564,6 +4564,7 @@ void Engine::load(const Options& o) {
             zero_vram(dense_, dense_bytes_ + 256);   // between the tensors: kTail
         }
     }
+    prepare_lm_head();
 
     // A guess needs the recurrent layers' state as it was before it.  Where that is a copy in VRAM for every
     // guess of a window, a window is four tokens: the copies come out of what the experts would have.  A model
@@ -10721,17 +10722,23 @@ void Engine::step(const int* seqs, const int32_t* tokens, int n, const int32_t* 
     const auto logits_rows = [&](int r0, int m) {
         float* lg = wlogits_ + (size_t) r0 * n_vocab_;
         output_rows(0, m, xn_);
-        lin(output_, xn_, lg, m);
-        finish_logits(lg, m);
-        if (picks) {
-            likeliest_rows(lg, n_vocab_, m, d_picks_ + r0, st_);
+        if (picks && try_bitplane_picks(xn_, m, d_picks_ + r0)) {
             ck(cudaMemcpyAsync(h_picks_ + r0, d_picks_ + r0, (size_t) m * sizeof(Likeliest), cudaMemcpyDeviceToHost,
                                cs(st_)),
                "logits");
         } else {
-            ck(cudaMemcpyAsync(h_wlogits_ + (size_t) r0 * n_vocab_, lg, (size_t) m * n_vocab_ * sizeof(float),
-                               cudaMemcpyDeviceToHost, cs(st_)),
-               "logits");
+            lin(output_, xn_, lg, m);
+            finish_logits(lg, m);
+            if (picks) {
+                likeliest_rows(lg, n_vocab_, m, d_picks_ + r0, st_);
+                ck(cudaMemcpyAsync(h_picks_ + r0, d_picks_ + r0, (size_t) m * sizeof(Likeliest), cudaMemcpyDeviceToHost,
+                                   cs(st_)),
+                   "logits");
+            } else {
+                ck(cudaMemcpyAsync(h_wlogits_ + (size_t) r0 * n_vocab_, lg, (size_t) m * n_vocab_ * sizeof(float),
+                                   cudaMemcpyDeviceToHost, cs(st_)),
+                   "logits");
+            }
         }
         // with guesses: each row's output for its sequence's draft block, in its rows after the first, as window()
         // leaves them (draft_rows())
@@ -11314,6 +11321,10 @@ void Engine::eval(const int32_t* tokens, int n, bool want_logits) {
             output_rows(n - m, m, h);
             dbg("out_norm", n_layer_, h, n_embd_);
             if (!want_logits) return;
+            if (picks && try_bitplane_picks(h + (size_t) (m - 1) * n_embd_, 1, d_picks_)) {
+                ck(cudaMemcpyAsync(h_picks_, d_picks_, sizeof(Likeliest), cudaMemcpyDeviceToHost, cs(st_)), "logits");
+                return;
+            }
             lin(output_, h + (size_t) (m - 1) * n_embd_, logits_, 1);
             finish_logits(logits_, 1);
             if (picks) {   // the lowest id of the largest score, as most_likely() picks it
@@ -12049,16 +12060,22 @@ void Engine::window(const int32_t* tokens, int t) {
     }
     float* h = draft_ && !raw_h ? hn_ + n_embd_ : xn_;
     output_rows(0, t, h);
-    lin(output_, h, wlogits_, t);
-    finish_logits(wlogits_, t);
-    if (picks) {
-        likeliest_rows(wlogits_, n_vocab_, t, d_picks_, st_);
+    if (picks && try_bitplane_picks(h, t, d_picks_)) {
         ck(cudaMemcpyAsync(h_picks_, d_picks_, (size_t) t * sizeof(Likeliest), cudaMemcpyDeviceToHost, cs(st_)),
            "logits");
         if (want_fuse) fused_draft_ready_ = fuse_draft_after_window(tokens, t);
     } else {
-        ck(cudaMemcpyAsync(h_wlogits_, wlogits_, (size_t) t * n_vocab_ * sizeof(float), cudaMemcpyDeviceToHost, cs(st_)),
-           "logits");
+        lin(output_, h, wlogits_, t);
+        finish_logits(wlogits_, t);
+        if (picks) {
+            likeliest_rows(wlogits_, n_vocab_, t, d_picks_, st_);
+            ck(cudaMemcpyAsync(h_picks_, d_picks_, (size_t) t * sizeof(Likeliest), cudaMemcpyDeviceToHost, cs(st_)),
+               "logits");
+            if (want_fuse) fused_draft_ready_ = fuse_draft_after_window(tokens, t);
+        } else {
+            ck(cudaMemcpyAsync(h_wlogits_, wlogits_, (size_t) t * n_vocab_ * sizeof(float), cudaMemcpyDeviceToHost, cs(st_)),
+               "logits");
+        }
     }
     sync_st("window");
     if (timed && !recorded_ && !freeze_experts_) took_way(t, ms_since(t0));

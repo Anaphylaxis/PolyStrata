@@ -285,7 +285,7 @@ int most_likely(const float* logits, int n);
 /// Prevents stale incremental objects compiled against an older engine.hpp from silently linking with shifted
 /// Options/Engine fields or wrong vtable slots (issues #439, #448, #492).
 /// Bump kPolyEngineAbiRev whenever virtual methods on Engine or same-size fields in Options/Engine are reordered.
-constexpr uint32_t kPolyEngineAbiRev = 8;
+constexpr uint32_t kPolyEngineAbiRev = 9;
 
 struct PolyOptionsAbiLayout {
     size_t opt_size;
@@ -640,6 +640,15 @@ protected:
     /// After draft_step(): the guess and its probability into *out (mapped host memory) on the stream, true where the
     /// architecture picks them itself (and draft_step() left logits_ alone); false: likeliest() over logits_.
     virtual bool pick_guess(Likeliest* out) { (void) out; return false; }
+    /// Optional post-dense-upload hook (before alloc() / fill_expert_cache()) to build architecture-specific LM head
+    /// views (e.g., opt-in STRATA_POLY_LM_HEAD_SM120=1 bit-plane head for Qwen4).
+    virtual void prepare_lm_head() {}
+    /// Opt-in exact greedy argmax fast path for eval_picks() / window() / step_picks(). Writes `{token, 1.0f}` into
+    /// `out[0..rows-1]` (device memory) on `st_` without materializing full logits. Returns false to fall back to
+    /// standard `lin(output_, ...) + finish_logits(...) + likeliest_rows(...)`.
+    virtual bool try_bitplane_picks(const float* h, int rows, Likeliest* out) {
+        (void) h; (void) rows; (void) out; return false;
+    }
     /// The floats of every recurrent layer's state together.  They are state_'s first.
     virtual size_t recurrent_floats() const = 0;
     /// Whether the recurrent layers leave their state after any tokens of a call, and not only after its first

@@ -270,6 +270,35 @@ void q4_attend_nvfp4(const float* q, const uint8_t* k_nvfp4, const uint8_t* v_nv
                      int dim, int n_head, int n_kv, float scale, void* stream,
                      bool whole = false, const long long* at = nullptr, int room = 0,
                      int ring = 0, float* ml_out = nullptr);
+
+// ---- 9. Opt-in Batched FP16 KV Append (STRATA_POLY_BATCH_KV_F16=1, ported from upstream 744b5d74b) ----
+
+/// True when STRATA_POLY_BATCH_KV_F16=1 is set (default OFF).
+bool q4_batch_kv_f16_enabled();
+
+/// Batched 2D-grid FP16 K+V append for `rows` contiguous tokens in one launch.
+/// Bitwise identical to `store_f16` / `store_f16_at` for both K and V (using `__float2half`).
+/// - When `at != nullptr`, reads base position from device `*at` (CUDA Graph capturable); else uses `pos`.
+/// - When `ring > 0`, VRAM destination row is `(base_pos + t) % ring`; caller ensures `rows <= ring`.
+/// - When `h_keys != nullptr` and `h_vals != nullptr` (CUDA UVA pinned host pools), writes linear row `base_pos + t`
+///   to host pools in the same launch.
+void q4_kv_append_f16_steps(uint16_t* keys, uint16_t* vals, const float* k, const float* v,
+                            int kv_stride, int64_t pos, int rows, int ring, void* stream,
+                            const long long* at = nullptr,
+                            uint16_t* h_keys = nullptr, uint16_t* h_vals = nullptr);
+
+/// Multi-sequence FP16 K+V append table for Qwen4::attn_rows (--batch step).
+struct Q4KvF16Seqs {
+    static constexpr int kMax = 32;
+    uint16_t* keys[kMax] = {};
+    uint16_t* vals[kMax] = {};
+};
+
+/// Batched 2D-grid FP16 K+V append across `rows` (<= 32) multi-sequence rows in one launch.
+/// Row `t` reads its destination row index from `at[2 * t]` (Engine::at_ layout `{pos, turn}`)
+/// and writes K/V to `seqs.keys[t]` / `seqs.vals[t]` at row `at[2 * t]`.
+void q4_kv_append_f16_seqs(const float* k, const float* v, const Q4KvF16Seqs& seqs,
+                           const long long* at, int kv_stride, int rows, void* stream);
 #endif
 
 }  // namespace strata::poly
