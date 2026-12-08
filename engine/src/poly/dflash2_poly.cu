@@ -2593,6 +2593,7 @@ struct DFlash2Drafter::Impl {
     bool bound_head = false;
     bool graphs_on = true;
     int device = -1;
+    int sm_count = 0;
     uint64_t vram = 0;
     int ndraft = 7;
 
@@ -3304,7 +3305,11 @@ struct DFlash2Drafter::Impl {
 
             // Target LM head (or opt-in planar Q4_0 draft head, optionally fused with per-CTA top-16)
             if (q4_head != nullptr && fused_topk && N <= 2048 && ndraft <= 8) {
-                const int n_blocks = std::min<int>(kMaxTopBlocks, std::max<int>(1, (int) ((n_dvocab + 255) / 256)));
+                const int max_b = std::min<int>(kMaxTopBlocks, std::max<int>(1, (int) ((n_dvocab + 255) / 256)));
+                int n_blocks = max_b;
+                if (sm_count > 0 && sm_count <= max_b) {
+                    n_blocks = (max_b / sm_count) * sm_count;
+                }
                 float* cval = reinterpret_cast<float*>(topscratch);
                 int32_t* cidx = reinterpret_cast<int32_t*>(topscratch + (size_t) ndraft * (size_t) n_blocks * kTopK);
                 q4_draft_head_gemv_topk(q4_head, mask_rows, q4_act, cval, cidx, N, n_dvocab, ndraft, n_blocks,
@@ -3781,6 +3786,11 @@ bool DFlash2Drafter::load(const std::string& path, int device, std::string& err,
     {
         const char* e = std::getenv("STRATA_POLY_DF2_FUSED_TOPK");
         impl_->fused_topk = (e && e[0] == '1');
+    }
+    impl_->sm_count = 0;
+    if (cudaDeviceGetAttribute(&impl_->sm_count, cudaDevAttrMultiProcessorCount, impl_->device) != cudaSuccess) {
+        (void) cudaGetLastError();
+        impl_->sm_count = 0;
     }
 
     if (cudaMalloc((void**) &impl_->blob, blob_bytes) != cudaSuccess) {

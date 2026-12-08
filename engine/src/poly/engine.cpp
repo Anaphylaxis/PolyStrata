@@ -5001,6 +5001,28 @@ void Engine::load(const Options& o) {
     // allocation each (kv_alloc()) and the expert cache still gives VRAM to other programs and takes it back
     // (mind_vram()): refilled in one allocation instead, it only ever got smaller.
     ck(cudaGetDevice(&device_), "cudaGetDevice");
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+    // Apply GPU stack trimming BEFORE any kernel launches or CUDA graph captures (e.g. load_block_drafter() /
+    // DFlash2 prepare_graphs()): on CUDA 12.x, changing cudaLimitStackSize after a cudaGraphExec_t is instantiated
+    // invalidates the graph's stack backing store and causes unspecified launch failure on cudaGraphLaunch.
+    if (trim_stack_) {
+        size_t old_stack = 0;
+        if (cudaDeviceGetLimit(&old_stack, cudaLimitStackSize) == cudaSuccess) {
+            const size_t target_stack = kPolyMaxKernelStackBytes > 0 ? kPolyMaxKernelStackBytes : size_t(256);
+            if (target_stack > 0 && target_stack < old_stack) {
+                if (cudaDeviceSetLimit(cudaLimitStackSize, target_stack) == cudaSuccess) {
+                    std::fprintf(stderr, "strata-poly: STRATA_POLY_TRIM_STACK: GPU stack limit %zu -> %zu B/thread%s\n",
+                                 old_stack, target_stack,
+                                 kPolyMaxKernelStackBytes > 0 ? "" : " (cuobjdump absent fallback)");
+                } else {
+                    (void) cudaGetLastError();
+                }
+            }
+        } else {
+            (void) cudaGetLastError();
+        }
+    }
+#endif
 #if defined(_WIN32) && !defined(STRATA_GPU_METAL)
     {
         cudaDeviceProp prop{};
@@ -5103,25 +5125,6 @@ void Engine::load(const Options& o) {
     if (block_guess_ && !own_blocks()) std::fprintf(stderr, "strata-poly: STRATA_BLOCK_GUESS: the model guesses its own blocks\n");
     alloc();
     if (!opt_.profile.empty()) read_profile(opt_.profile, (int) layers_.size(), n_expert_, prior_);
-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
-    if (trim_stack_) {
-        size_t old_stack = 0;
-        if (cudaDeviceGetLimit(&old_stack, cudaLimitStackSize) == cudaSuccess) {
-            const size_t target_stack = kPolyMaxKernelStackBytes > 0 ? kPolyMaxKernelStackBytes : size_t(256);
-            if (target_stack > 0 && target_stack < old_stack) {
-                if (cudaDeviceSetLimit(cudaLimitStackSize, target_stack) == cudaSuccess) {
-                    std::fprintf(stderr, "strata-poly: STRATA_POLY_TRIM_STACK: GPU stack limit %zu -> %zu B/thread%s\n",
-                                 old_stack, target_stack,
-                                 kPolyMaxKernelStackBytes > 0 ? "" : " (cuobjdump absent fallback)");
-                } else {
-                    (void) cudaGetLastError();
-                }
-            }
-        } else {
-            (void) cudaGetLastError();
-        }
-    }
-#endif
     fill_expert_cache();
 #if !defined(STRATA_GPU_METAL)
     fill_expert_card();
