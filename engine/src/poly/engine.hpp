@@ -285,7 +285,7 @@ int most_likely(const float* logits, int n);
 /// Prevents stale incremental objects compiled against an older engine.hpp from silently linking with shifted
 /// Options/Engine fields or wrong vtable slots (issues #439, #448, #492).
 /// Bump kPolyEngineAbiRev whenever virtual methods on Engine or same-size fields in Options/Engine are reordered.
-constexpr uint32_t kPolyEngineAbiRev = 9;
+constexpr uint32_t kPolyEngineAbiRev = 10;
 
 struct PolyOptionsAbiLayout {
     size_t opt_size;
@@ -332,6 +332,11 @@ inline void check_options_abi(const Options& o, const char* tu_name) {
 
 class Mmq;
 class ExpertCard;
+
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+/// Attach an explicit workspace to a cuBLAS handle (called after cublasSetStream under STRATA_POLY_TRIM_STACK=1).
+void blas_set_workspace(void* blas, void* ws, size_t bytes);
+#endif
 
 /// A piece of Engine's pinned mirror of the experts outside VRAM: the process's own memory pinned by
 /// cudaHostRegister(), or cudaMallocHost()'s.
@@ -1223,12 +1228,22 @@ protected:
                                              ///< serve VRAM resize lifted it (unfreeze_experts())
     int expert_cap_ = -1;                    ///< STRATA_GPU_EXPERTS: the expert cache holds this many, for the run
     void* blas_ = nullptr; ///< cuBLAS on st_
+    void* blas_ws_ = nullptr;        ///< explicit cuBLAS workspace (STRATA_POLY_TRIM_STACK=1)
+    size_t blas_ws_bytes_ = 0;
+    bool trim_stack_ = false;        ///< STRATA_POLY_TRIM_STACK=1: stack limit + cuBLAS workspace + WDDM tax + PCIe probe + GraphLru
+    bool async_return_ = false;      ///< STRATA_POLY_ASYNC_RETURN=1: async post-prefill loan return on up_
+    double h2d_gbps_ = 0.0;          ///< startup H2D bandwidth probe (GB/s; 0 if unprobed)
     void* ev_ = nullptr;   ///< marks the router's copy to the host: ev_row_'s first, or a window's row's own
     void* ev_row_[8] = {}; ///< one for each token a window can have
     std::vector<void*> dev_allocs_, host_allocs_;
     std::vector<void*> graphs_;   ///< every recorded graph, to destroy
     std::map<std::vector<int>, void*> passes_;   ///< a call's layers recorded as one (run()): by its tokens and
                                                  ///< every layer's head_key()
+    std::map<std::vector<int>, uint64_t> pass_used_;   ///< LRU timestamp per passes_ key (GraphLru cap)
+    uint64_t pass_clock_ = 0;
+    size_t pass_graph_cap_ = 0;                        ///< 0: unbounded; >0: bounded GraphLru cap on passes_
+    void evict_pass_graphs(size_t max_keep);
+    double probe_h2d_gbps();
     /// step()'s layers and logits recorded as one: by its rows, each row's sequence, guess and head_key()s
     std::map<std::vector<int>, void*> step_passes_;
     /// step_replay()'s recordings: the step that last launched each one (step_no_)
@@ -1368,6 +1383,7 @@ protected:
         std::vector<Image> images;
         std::vector<std::vector<void*>> heads;   ///< Layer::heads, by layer
         std::map<std::vector<int>, void*> passes;
+        std::map<std::vector<int>, uint64_t> pass_used;
         void* tail = nullptr;
         void* tail_picks = nullptr;
         // A sequence's own fp16 twin of its int8 caches (Gemma 4's --kv int8), and the halves of it that have
@@ -1633,6 +1649,31 @@ protected:
         uint8_t* slot;
     };
     std::vector<Refill> refill_;   ///< empty slots of the cache the follower is to fill (grow_cache(later))
+    // STRATA_POLY_ASYNC_RETURN=1: post-prefill loan return in usage-sorted batches on up_ with blocking-sync events.
+    static constexpr size_t kLoanReturnBatch = 64;
+    struct LoanEntry {
+        int il = 0;
+        int e = 0;
+        uint8_t* slot = nullptr;
+        const uint8_t* mirror = nullptr;
+    };
+    struct AsyncLoanReturn {
+        std::vector<LoanEntry> entries;
+        std::vector<void*> events;        ///< cudaEvent_t (DisableTiming | BlockingSync), one per batch
+        std::atomic<size_t> recorded{0};  ///< batches whose copy & event record are queued on up_
+        std::atomic<bool> done{false};    ///< worker thread finished submitting all batches (or failed)
+        size_t landed = 0;
+        size_t published = 0;
+        std::string copy_error;
+        std::thread worker;
+        bool active() const { return !entries.empty(); }
+    } loan_ret_;
+    uint8_t* loan_pin_[2] = {nullptr, nullptr};
+    size_t loan_pin_bytes_ = 0;
+    void* loan_pin_ev_[2] = {nullptr, nullptr};
+    void begin_async_loan_return(std::vector<LoanEntry> entries);
+    void copy_loan_batches();
+    void finish_async_loan_return(bool wait);
     /// with Options::ram_experts_mib: the CPU's experts read through the mapping, whose pages stay in the working set
     /// (ram_keep(), at the load and after a long prompt); the others come from pool_
     std::vector<uint8_t> kept_;

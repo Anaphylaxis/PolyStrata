@@ -75,6 +75,11 @@ public:
     /// given before the first mul(), so that a product allocates nothing.  Without them mul() allocates its own,
     /// outside what the caller counted.  `blas` stays the caller's to destroy; a product sets it to its stream.
     void give(float* y, size_t floats, void* dq, size_t halves, void* blas);
+    /// Explicit cuBLAS workspace attached after every cublasSetStream (STRATA_POLY_TRIM_STACK=1).
+    void set_blas_workspace(void* ws, size_t bytes) {
+        blas_ws_ = ws;
+        blas_ws_bytes_ = bytes;
+    }
 
     /// mul()'s bounds lie in `dev`, a copy of `host` (`bytes` long) that the caller has filled for the call before
     /// it calls mul(): a product that sizes its launches on the host reads them there (mmq_own.cu's BLAS path).
@@ -89,6 +94,8 @@ private:
     const void* mirror_dev_ = nullptr;
     const void* mirror_host_ = nullptr;
     size_t mirror_bytes_ = 0;
+    void* blas_ws_ = nullptr;
+    size_t blas_ws_bytes_ = 0;
 };
 
 }  // namespace strata::poly

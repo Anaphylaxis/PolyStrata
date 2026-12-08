@@ -2518,6 +2518,20 @@ int main() {
                            max_abs_diff(dref8, dp8) < 1e-4f,
                        "P2-B bell: Qwen4 doorbell + pool_ + --defer-rank 1 matches non-bell defer baseline");
             }
+            // 13d. STRATA_POLY_TRIM_STACK=1 + STRATA_POLY_PASS_GRAPHS=2 + STRATA_POLY_ASYNC_RETURN=1
+            {
+                ScopedEnv e1("STRATA_QWEN4_BELL", "1");
+                ScopedEnv e2("STRATA_POLY_BELL_MULTI", "1");
+                ScopedEnv e3("STRATA_POLY_TRIM_STACK", "1");
+                ScopedEnv e4("STRATA_POLY_PASS_GRAPHS", "2");
+                ScopedEnv e5("STRATA_POLY_ASYNC_RETURN", "1");
+                auto e = Engine::open(make_bell_opts(-1, -1, true));
+                std::vector<float> t1, t2, t8;
+                run_suite(*e, t1, t2, t8);
+                expect(max_abs_diff(ref1, t1) < 1e-4f && max_abs_diff(ref2, t2) < 1e-4f &&
+                           max_abs_diff(ref8, t8) < 1e-4f,
+                       "P2-B vram/lru/async: Qwen4 TRIM_STACK + PASS_GRAPHS=2 + ASYNC_RETURN matches baseline");
+            }
         }
     }
 

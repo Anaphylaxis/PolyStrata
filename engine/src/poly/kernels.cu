@@ -3611,6 +3611,16 @@ void blas_destroy(void* blas) {
     if (blas) cublasDestroy((cublasHandle_t) blas);
 }
 
+void blas_set_workspace(void* blas, void* ws, size_t bytes) {
+#if !defined(STRATA_USE_HIP)
+    if (blas && ws && bytes > 0) {
+        blas_ck(cublasSetWorkspace((cublasHandle_t) blas, ws, bytes), "cublasSetWorkspace");
+    }
+#else
+    (void) blas, (void) ws, (void) bytes;
+#endif
+}
+
 void gemv_f32(const float* w, const float* x, float* y, int n_in, int n_out, int rows_per_x, int rows, void* stream) {
     gemv(w, x, y, n_in, n_out, rows_per_x, rows, stream);
 }
