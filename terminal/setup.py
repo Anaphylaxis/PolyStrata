@@ -11615,17 +11615,6 @@ def poly_setup(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, port, 
         args += ["--conversation-cache-mib", str(conv)]
     if a.vram_reserve_mib is not None:
         args += ["--vram-reserve-mib", str(a.vram_reserve_mib)]
-    elif sys.platform.startswith("win") and not (
-        any(is_uma_igpu(cards[i]) for i in multi) if multi else is_uma_igpu(gpu)
-    ):
-        card_vram = (
-            min((float(cards[i].get("vram_gb") or 0.0) for i in multi), default=float(gpu.get("vram_gb") or 0.0))
-            if multi else float(gpu.get("vram_gb") or 0.0)
-        )
-        floor = qwen4_wddm_reserve_floor_mib(card_vram)
-        if floor is not None:
-            args += ["--vram-reserve-mib", str(floor)]
-            ok(f"Windows display memory reserve: {floor} MiB (--vram-reserve-mib; keeps WDDM from paging GPU memory to RAM)")
         ok(f"VRAM kept free for other programs: {a.vram_reserve_mib} MiB (--vram-reserve-mib; the expert cache takes "
            "that much less)")
     if fam.get("tail_skip"):

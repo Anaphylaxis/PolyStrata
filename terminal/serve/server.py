@@ -4458,7 +4458,7 @@ def conversation_cache_min_tokens_args(args: list[str], exe: str | None = None) 
     return [*args, "--conversation-cache-min-tokens", str(CONVERSATION_CACHE_MIN_TOKENS_DEFAULT)]
 
 
-# ---- Windows Qwen4 WDDM VRAM & RAM reserve guard (#8413, Strata 0.2.29) ----
+# ---- Windows Qwen4 WDDM VRAM & RAM reserve guard (#8413, the Strata project 0.2.29) ----
 QWEN4_GGUF_VRAM_RESERVE_MIB = 512
 QWEN4_RAM_KEEP_ENV = "STRATA_RAM_KEEP_GIB"
 QWEN4_RAM_KEEP_MIN_GIB = 5
