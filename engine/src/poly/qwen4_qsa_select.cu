@@ -469,7 +469,10 @@ constexpr int FAN = 16;
 
 // Warp-shuffle exclusive scan over 256 threads (8 warps); zero CUB dependency.
 __device__ __forceinline__ int block_excl_scan_256(int v, int* s_warp, int& total) {
-    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    const int lane = threadIdx.x & 31;
+    int warp = threadIdx.x >> 5;
+    // Prevent nvcc 13.0 (sm_120) from CSE-hoisting (tid>>5)*4 as (tid>>3) from a lane==0 branch into lane==31.
+    asm("" : "+r"(warp));
     int x = v;
 #pragma unroll
     for (int o = 1; o < 32; o <<= 1) {
@@ -500,11 +503,11 @@ struct PartStorage {
     union {
         int histogram[4][256];
         unsigned differences[16];
-        int scan[16];
         uint64_t ties[512];
     } temp;
     uint64_t prefix, anchor, mask;
     int shift, remaining, selected_count;
+    int scan[16];   // separate from temp union (avoids CUDA 13 sm_120 CSE of (tid>>5)*4 across lane==0 and lane==31)
 };
 
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
@@ -517,7 +520,7 @@ __device__ void select_topk_exact(uint64_t (&keys)[Items], int count, int K, Par
 #pragma unroll
         for (int j = 0; j < Items; ++j) kept += (keys[j] != 0ull);
         int total;
-        int rank = block_excl_scan_256(kept, s.temp.scan, total);
+        int rank = block_excl_scan_256(kept, s.scan, total);
 #pragma unroll
         for (int j = 0; j < Items; ++j)
             if (keys[j]) store(rank++, keys[j]);
@@ -525,7 +528,9 @@ __device__ void select_topk_exact(uint64_t (&keys)[Items], int count, int K, Par
     }
     if (tid == 0) {
         uint64_t a = 0;
-        for (int j = 0; j < Items && !a; ++j) a = keys[j];
+#pragma unroll
+        for (int j = 0; j < Items; ++j)
+            if (!a) a = keys[j];
         s.anchor = a;
     }
     __syncthreads();
@@ -580,7 +585,7 @@ __device__ void select_topk_exact(uint64_t (&keys)[Items], int count, int K, Par
         for (int c = 0; c < Copies; ++c) histogram += s.temp.histogram[c][tid];
         __syncthreads();
         int total;
-        const int below = block_excl_scan_256(histogram, s.temp.scan, total);
+        const int below = block_excl_scan_256(histogram, s.scan, total);
         const int above = total - below - histogram;
         const int remaining = s.remaining;
         __syncthreads();
@@ -598,7 +603,7 @@ __device__ void select_topk_exact(uint64_t (&keys)[Items], int count, int K, Par
 #pragma unroll
     for (int j = 0; j < Items; ++j) kept += (keys[j] >= threshold && keys[j] != 0ull);
     int total;
-    int rank = block_excl_scan_256(kept, s.temp.scan, total);
+    int rank = block_excl_scan_256(kept, s.scan, total);
 #pragma unroll
     for (int j = 0; j < Items; ++j)
         if (keys[j] && keys[j] >= threshold) store(rank++, keys[j]);
@@ -639,7 +644,7 @@ __device__ void select_topk_fast(uint64_t (&keys)[Items], int count, int K, Part
     for (int i = 0; i < 4; ++i) n += s.temp.histogram[i][tid];
     __syncthreads();
     int total;
-    const int below = block_excl_scan_256(n, s.temp.scan, total);
+    const int below = block_excl_scan_256(n, s.scan, total);
     const int above = count - below - n;
     if (above < K && above + n >= K) {
         s.shift = tid;
@@ -662,7 +667,7 @@ __device__ void select_topk_fast(uint64_t (&keys)[Items], int count, int K, Part
         if (bin > cutoff || (keep == boundary && bin == cutoff)) in_m |= (1u << j);
         else if (bin == cutoff) eq_m |= (1u << j);
     }
-    const int packed_rank = block_excl_scan_256((__popc(in_m) << 16) + __popc(eq_m), s.temp.scan, total);
+    const int packed_rank = block_excl_scan_256((__popc(in_m) << 16) + __popc(eq_m), s.scan, total);
     uint64_t* ties = s.temp.ties;
     int i_pos = packed_rank >> 16;
     int t_pos = packed_rank & 65535;
@@ -698,7 +703,7 @@ __device__ void emit_poly_cells(const uint64_t* sel, int nv, int top_blocks, int
     int c = 0;
     for (int w = w0; w < w1; ++w) c += __popc(bits[w]);
     int total;
-    int run = block_excl_scan_256(c, s.temp.scan, total);
+    int run = block_excl_scan_256(c, s.scan, total);
     for (int w = w0; w < w1; ++w) {
         unsigned m = bits[w];
         while (m) {
