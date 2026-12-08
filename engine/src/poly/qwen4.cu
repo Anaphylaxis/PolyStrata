@@ -3003,6 +3003,13 @@ void q4_qsa_attend(const float* q, const uint16_t* keys, const uint16_t* vals, K
                    float* out, float* part_buf, size_t part_floats,
                    int dim, int n_head, int n_kv, int rows, float scale, int ring, void* stream) {
     if (rows <= 0) return;
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+    if (q4_qsa_v3_enabled() &&
+        q4_qsa_attend_v3(q, keys, vals, kq8, vq8, nullptr, nullptr, sel_ids, sel_cap, sel_count,
+                         out, part_buf, part_floats, dim, n_head, n_kv, rows, scale, ring, stream)) {
+        return;
+    }
+#endif
     const int G = n_head / n_kv;
     if (dim <= 0 || dim > 256 || (dim % 32) != 0 || G < 1 || G > 16 || n_head % n_kv != 0)
         throw std::invalid_argument("q4_qsa_attend: unsupported head geometry");
@@ -5084,6 +5091,13 @@ void q4_qsa_attend_nvfp4(const float* q, const uint8_t* k_nvfp4, const uint8_t* 
                          float* out, float* part_buf, size_t part_floats,
                          int dim, int n_head, int n_kv, int rows, float scale, int ring, void* stream) {
     if (rows <= 0) return;
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+    if (q4_qsa_v3_enabled() &&
+        q4_qsa_attend_v3(q, nullptr, nullptr, Kvq8{}, Kvq8{}, k_nvfp4, v_nvfp4, sel_ids, sel_cap, sel_count,
+                         out, part_buf, part_floats, dim, n_head, n_kv, rows, scale, ring, stream)) {
+        return;
+    }
+#endif
     const int G = n_head / n_kv;
     if (dim <= 0 || dim > 256 || (dim % kKvNvfp4Group) != 0 || G < 1 || G > 16 || n_head % n_kv != 0 ||
         !k_nvfp4 || !v_nvfp4)

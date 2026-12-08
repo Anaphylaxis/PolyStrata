@@ -3172,6 +3172,13 @@ void Qwen4::attn(Block& B, CacheSlot& S, int il, int64_t pos, int n) {
     const uint16_t* kc = q8 ? nullptr : S.keys;
     const uint16_t* vc = q8 ? nullptr : S.vals;
 
+#if !defined(STRATA_GPU_METAL)
+    const bool q_wo = B.wo.p && B.wo.type != kTypeF32 && B.wo.type != kTypeBF16 &&
+                      !(mmq_ && n >= kStageRows && Mmq::fits((int) B.wo.type, B.wo.n_out, B.wo.n_in)) &&
+                      ((n_head_ * head_dim_) % 32 == 0);
+#endif
+    bool attn_gated_done = false;
+
     if (use_qsa) {
         head_norm_rope(idx_qraw_, idx_dim_, fp(B.idx_q_norm), idx_q_, idx_dim_, idx_heads_, n_rot_, theta_scale_,
                        first, n, rms_eps_, st_, nullptr, axes, sections_, at ? at + 1 : nullptr);
@@ -3180,12 +3187,52 @@ void Qwen4::attn(Block& B, CacheSlot& S, int il, int64_t pos, int n) {
         const size_t hq = (size_t) n_head_ * head_dim_;
         const size_t iq = (size_t) idx_heads_ * idx_dim_;
         const int q_chunk = at ? n : std::max(1, std::min(n, (int) (score_floats_ / std::max(1, max_blocks))));
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+        bool try_v3_fused = q4_qsa_v3_enabled();
+        bool all_v3_fused = try_v3_fused;
+#endif
         for (int off = 0; off < n; off += q_chunk) {
             const int m = std::min(q_chunk, n - off);
             q4_qsa_score(idx_q_ + (size_t) off * iq, S.idx_pool, score_, max_blocks, max_blocks,
                          idx_heads_, idx_dim_, B.idx_block, pos + off, m, st_, at);
             q4_qsa_topk(score_, max_blocks, qsa_sel_ids_, qsa_sel_cap_, qsa_sel_count_,
                         top_blocks, B.idx_block, pos + off, m, st_, at);
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+            if (try_v3_fused) {
+                const float* qg_sub = qg_ + (size_t) off * (2 * hq);
+                void* q8_sub = q_wo ? (static_cast<uint8_t*>(q8_) + (size_t) off * (hq >> 5) * 36) : nullptr;
+                float* out_sub = q_wo ? nullptr : (att_ + (size_t) off * hq);
+                const bool ok = nvfp4_kv()
+                    ? q4_qsa_attend_v3(q_ + (size_t) off * hq, nullptr, nullptr, Kvq8{}, Kvq8{},
+                                       S.k_nvfp4, S.v_nvfp4, qsa_sel_ids_, qsa_sel_cap_, qsa_sel_count_,
+                                       out_sub, score_, score_floats_, head_dim_, n_head_, n_kv_, m,
+                                       attn_scale_, 0, st_, qg_sub, q8_sub)
+                    : q4_qsa_attend_v3(q_ + (size_t) off * hq, kc, vc, kq8, vq8,
+                                       nullptr, nullptr, qsa_sel_ids_, qsa_sel_cap_, qsa_sel_count_,
+                                       out_sub, score_, score_floats_, head_dim_, n_head_, n_kv_, m,
+                                       attn_scale_, 0, st_, qg_sub, q8_sub);
+                if (ok) continue;
+                all_v3_fused = false;
+                try_v3_fused = false;
+                if (off > 0) {
+                    // Unlikely mid-loop fallback: finish remaining chunk unfused and gate this chunk explicitly.
+                    if (nvfp4_kv()) {
+                        q4_qsa_attend_nvfp4(q_ + (size_t) off * hq, S.k_nvfp4, S.v_nvfp4, qsa_sel_ids_, qsa_sel_cap_,
+                                            qsa_sel_count_, att_ + (size_t) off * hq, score_, score_floats_, head_dim_,
+                                            n_head_, n_kv_, m, attn_scale_, 0, st_);
+                    } else {
+                        q4_qsa_attend(q_ + (size_t) off * hq, kc, vc, kq8, vq8, qsa_sel_ids_, qsa_sel_cap_,
+                                      qsa_sel_count_, att_ + (size_t) off * hq, score_, score_floats_, head_dim_,
+                                      n_head_, n_kv_, m, attn_scale_, 0, st_);
+                    }
+                    if (q_wo) q4_mul_sigmoid_q8_1(att_ + (size_t) off * hq, qg_sub, q8_sub, head_dim_, n_head_, m, st_);
+                    else mul_sigmoid(att_ + (size_t) off * hq, qg_sub + head_dim_, head_dim_, m * n_head_,
+                                     2 * head_dim_, false, st_);
+                    all_v3_fused = true;
+                    continue;
+                }
+            }
+#endif
 #if !defined(STRATA_GPU_METAL)
             if (nvfp4_kv()) {
                 q4_qsa_attend_nvfp4(q_ + (size_t) off * hq, S.k_nvfp4, S.v_nvfp4, qsa_sel_ids_, qsa_sel_cap_,
@@ -3199,9 +3246,19 @@ void Qwen4::attn(Block& B, CacheSlot& S, int il, int64_t pos, int n) {
                               attn_scale_, 0, st_);
             }
         }
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+        attn_gated_done = all_v3_fused;
+#endif
 #if !defined(STRATA_GPU_METAL)
     } else if (nvfp4_kv()) {
         if (n >= kStageRows) {
+#if !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+            if (q4_qsa_v3_enabled() &&
+                q4_fattn_nvfp4_v3(q_, S.k_nvfp4, S.v_nvfp4, pos, n, q_wo ? nullptr : att_, head_dim_, n_head_, n_kv_,
+                                  attn_scale_, st_, qg_, q_wo ? q8_ : nullptr)) {
+                attn_gated_done = true;
+            } else
+#endif
             if (!(fattn_ && fattn_nvfp4(q_, S.k_nvfp4, S.v_nvfp4, pos, n, att_, head_dim_, n_head_, n_kv_, attn_scale_,
                                         score_, score_floats_, st_)))
                 q4_attend_nvfp4(q_, S.k_nvfp4, S.v_nvfp4, pos, n, att_, score_, score_floats_, head_dim_, n_head_,
@@ -3230,10 +3287,9 @@ void Qwen4::attn(Block& B, CacheSlot& S, int il, int64_t pos, int n) {
     }
 
 #if !defined(STRATA_GPU_METAL)
-    const bool q_wo = B.wo.p && B.wo.type != kTypeF32 && B.wo.type != kTypeBF16 &&
-                      !(mmq_ && n >= kStageRows && Mmq::fits((int) B.wo.type, B.wo.n_out, B.wo.n_in)) &&
-                      ((n_head_ * head_dim_) % 32 == 0);
-    if (q_wo) {
+    if (attn_gated_done) {
+        lin(B.wo, att_, ao_, n, q_wo ? q8_ : nullptr);
+    } else if (q_wo) {
         q4_mul_sigmoid_q8_1(att_, qg_, q8_, head_dim_, n_head_, n, st_);
         lin(B.wo, att_, ao_, n, q8_);
     } else

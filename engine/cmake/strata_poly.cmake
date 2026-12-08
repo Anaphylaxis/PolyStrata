@@ -249,6 +249,24 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
   endif()
   target_link_libraries(strata_poly_mmq PUBLIC strata_poly_cpu_iq8)
 
+  if(STRATA_ENABLE_CUDA)
+    # Opt-in Qwen4 CUDA SM80+ kernels (QSA v3 TC attention, GDN prompt, QSA select v2).
+    # qwen4_qsa_tc.cu is built as an OBJECT library with 12x -> 12xa so Blackwell sm_120a uses native
+    # cvt.rn.f16x2.e2m1x2 PTX while sm_80/sm_89 use the branchless __byte_perm path.
+    set(_strata_poly_qsa_archs ${CMAKE_CUDA_ARCHITECTURES})
+    list(TRANSFORM _strata_poly_qsa_archs REPLACE "^(12[0-9])$" "\\1a")
+    list(TRANSFORM _strata_poly_qsa_archs REPLACE "^(12[0-9])-(real|virtual)$" "\\1a-\\2")
+    add_library(strata_poly_qsa_tc_obj OBJECT src/poly/qwen4_qsa_tc.cu)
+    set_target_properties(strata_poly_qsa_tc_obj PROPERTIES CUDA_ARCHITECTURES "${_strata_poly_qsa_archs}")
+    target_include_directories(strata_poly_qsa_tc_obj PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
+                                                              ${_strata_gpu_include_directories})
+    add_library(strata_poly_qwen4_opt STATIC $<TARGET_OBJECTS:strata_poly_qsa_tc_obj>)
+    target_include_directories(strata_poly_qwen4_opt PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
+                                                             ${_strata_gpu_include_directories})
+    target_link_libraries(strata_poly_qwen4_opt PUBLIC strata_kernels ${_strata_gpu_runtime_target})
+    target_link_libraries(strata_poly_mmq PUBLIC strata_poly_qwen4_opt)
+  endif()
+
   if(STRATA_ENABLE_CUDA AND TARGET strata_gdn_mma)
     target_compile_definitions(strata_poly_mmq PUBLIC STRATA_POLY_GDN_MMA=1)
     target_link_libraries(strata_poly_mmq PUBLIC strata_gdn_mma)
@@ -520,6 +538,9 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
                                                      ${_strata_gpu_include_directories})
   target_link_libraries(poly_qwen4_test PRIVATE strata_kernels ${_strata_gpu_blas_target}
                                                 ${_strata_gpu_runtime_target})
+  if(TARGET strata_poly_qwen4_opt)
+    target_link_libraries(poly_qwen4_test PRIVATE strata_poly_qwen4_opt)
+  endif()
   add_test(NAME poly_qwen4_test COMMAND poly_qwen4_test)
   set_tests_properties(poly_qwen4_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
   # Native strata-poly DFlash2 drafter (dflash2_poly.cu): synthetic causal/non-causal CPU reference parity across

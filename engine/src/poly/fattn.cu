@@ -4,6 +4,7 @@
 // (fattn_mma.cuh, change 2).  A build without llama.cpp (STRATA_POLY_OWN) has the same kernel cut down to this
 // launch, from fattn_mma_d256.cuh.  Both builds compile this file with --use_fast_math, as llama.cpp's kernels are.
 #include "fattn.hpp"
+#include "qwen4_kernels.hpp"
 #include "qwen4_kv_nvfp4.hpp"
 
 #if !defined(GGML_USE_HIP) && !defined(STRATA_POLY_OWN)
@@ -672,6 +673,12 @@ bool fattn_f16(const float* q, const uint16_t* keys, const uint16_t* vals, int64
 
 bool fattn_nvfp4(const float* q, const uint8_t* k_nvfp4, const uint8_t* v_nvfp4, int64_t pos, int n, float* out,
                  int dim, int n_head, int kv_heads, float scale, float* scratch, size_t scratch_floats, void* stream) {
+#if !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+    if (q4_qsa_v3_enabled() &&
+        q4_fattn_nvfp4_v3(q, k_nvfp4, v_nvfp4, pos, n, out, dim, n_head, kv_heads, scale, stream)) {
+        return true;
+    }
+#endif
     return k_nvfp4 && v_nvfp4 &&
            (n_head == 16 * kv_heads
                 ? run<16>(q, Kvq8{}, Kvq8{}, nullptr, nullptr, pos, n, out, dim, n_head, kv_heads, scale, scratch,
