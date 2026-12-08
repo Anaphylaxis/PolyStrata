@@ -3065,7 +3065,12 @@ void Engine::fill_expert_cache() {
         if (mmq_) pinned_after += 2 * (chunk_bytes_ ? chunk_bytes_ : (size_t(64) << 20));
         if (opt_.expert_swaps != 0) pinned_after += kSwapPins * est_slot_max;
         const char* asked_mirror = std::getenv("STRATA_POLY_MIRROR");
-        if ((asked_mirror && asked_mirror[0] == '1') || (opt_.lock_experts && opt_.ram_experts_mib < 0)) {
+        const bool mirror_off = asked_mirror && asked_mirror[0] == '0';
+        const bool mirror_on = !mirror_off &&
+                               ((asked_mirror && asked_mirror[0] == '1') ||
+                                (opt_.ram_experts_mib < 0 &&
+                                 (opt_.lock_experts || (prefill_fast_enabled() && !opt_.cold_lut && !opt_.cold_q2_lut))));
+        if (mirror_on) {
             const size_t est_cache = free_b - reserve;
             if (est_all > est_cache) pinned_after += est_all - est_cache;
         }

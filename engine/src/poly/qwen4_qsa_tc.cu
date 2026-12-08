@@ -1014,16 +1014,16 @@ attn_chunk_v2_kernel(DecV3Args a) {
     const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
     const int c0 = chunk * DEC_CHUNK;
     const int32_t* ids = a.sel_ids + (size_t) qi * a.sel_cap;
-    const int cell = (t < DEC_CHUNK && c0 + t < a.sel_cap) ? __ldg(ids + c0 + t) : -1;
-    const int n_ids = __ldg(a.sel_count + qi);
+    const int cell = (t < DEC_CHUNK && c0 + t < a.sel_cap) ? ids[c0 + t] : -1;
+    const int n_ids = a.sel_count[qi];
 
     const float* q = a.q + ((size_t) qi * a.n_head + (size_t) kvh * G) * HD;
     float qr[G_MAX][8];
 #pragma unroll
     for (int h = 0; h < G_MAX; ++h) {
         if (h < G) {
-            const float4 qa = __ldg(reinterpret_cast<const float4*>(q + (size_t) h * HD + lane * 8));
-            const float4 qb = __ldg(reinterpret_cast<const float4*>(q + (size_t) h * HD + lane * 8 + 4));
+            const float4 qa = *reinterpret_cast<const float4*>(q + (size_t) h * HD + lane * 8);
+            const float4 qb = *reinterpret_cast<const float4*>(q + (size_t) h * HD + lane * 8 + 4);
             qr[h][0] = qa.x; qr[h][1] = qa.y; qr[h][2] = qa.z; qr[h][3] = qa.w;
             qr[h][4] = qb.x; qr[h][5] = qb.y; qr[h][6] = qb.z; qr[h][7] = qb.w;
         } else {
@@ -1220,7 +1220,7 @@ qsa_merge_v2_kernel(DecV3Args a, int span_cells) {
     const float* part_acc = a.scratch + (size_t) qi * (size_t) a.stride;
     const float* part_m = part_acc + (size_t) a.n_chunks * a.n_head * HD;
     const float* part_l = part_m + (size_t) a.n_chunks * a.n_head;
-    const int n_ids = __ldg(a.sel_count + qi);
+    const int n_ids = a.sel_count[qi];
     const int nc = (n_ids > 0) ? min(a.n_chunks, (n_ids + span_cells - 1) / span_cells) : 0;
     const int kvh = h / G, hl = h % G;
 
@@ -1379,7 +1379,7 @@ verify_attn_kernel(DecV3Args a) {
 
     // Sparse QSA rows each have independent sel_ids[z], so each CTA serves row z (nr = 1).
     const int row = z;
-    const int n_ids = __ldg(a.sel_count + row);
+    const int n_ids = a.sel_count[row];
     const int e0 = span * VSPAN;
     if (e0 >= n_ids) return;
 
@@ -1394,8 +1394,8 @@ verify_attn_kernel(DecV3Args a) {
         const float* q = a.q + ((size_t) row * a.n_head + (size_t) kvh * 8 + gid) * HD + 2 * lid;
 #pragma unroll
         for (int k = 0; k < HD / 16; ++k) {
-            const float2 x0 = __ldg(reinterpret_cast<const float2*>(q + 16 * k));
-            const float2 x1 = __ldg(reinterpret_cast<const float2*>(q + 16 * k + 8));
+            const float2 x0 = *reinterpret_cast<const float2*>(q + 16 * k);
+            const float2 x1 = *reinterpret_cast<const float2*>(q + 16 * k + 8);
             qf[k][0] = pack_h2(x0.x, x0.y);
             qf[k][1] = pack_h2(x1.x, x1.y);
         }
@@ -1405,7 +1405,7 @@ verify_attn_kernel(DecV3Args a) {
         const int e = e0 + j;
         long long r = -1;
         if (e < n_ids) {
-            const int cell = __ldg(ids + e);
+            const int cell = ids[e];
             if (cell >= 0) r = a.ring > 0 ? (long long) (cell % a.ring) : (long long) cell;
         }
         sm.row[j] = r;

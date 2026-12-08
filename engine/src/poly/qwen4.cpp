@@ -1569,7 +1569,11 @@ void Qwen4::begin_step(const int32_t* tokens, int n) {
 
 bool Qwen4::prepare_step_host_only(const int32_t* tokens, int n, const void** h_extra, void** d_extra,
                                    int* extra_words) {
-    if (df2_ && df2_pending_n_ > 0 && !df2_in_replay_) flush_df2_pending();
+    if (df2_) {
+        if (df2_pending_n_ > 0 && !df2_in_replay_) flush_df2_pending();
+        df2_->wait_early_commit(st_);
+        if (!df2_in_replay_) df2_early_n_ = 0;
+    }
     if (!has_ple_ || !runs(ple_layer_)) {
         if (h_extra) *h_extra = nullptr;
         if (d_extra) *d_extra = nullptr;

@@ -85,7 +85,7 @@ static_assert(sizeof(Q6KB) == 210 && alignof(Q6KB) == 2 && offsetof(Q6KB, qh) ==
               offsetof(Q6KB, scales) == 192 && offsetof(Q6KB, d) == 208, "q6_k block");
 
 __device__ __forceinline__ float gr_sigmoid(float x) {
-    return 1.0f / (1.0f + __expf(-x));
+    return 1.0f / (1.0f + expf(-x));
 }
 
 __device__ __forceinline__ float warp_sum(float v) {
@@ -171,16 +171,16 @@ template <int WT, int MAX_T, bool APPLY, bool QUANT_LO>
 __global__ void __launch_bounds__(kDownThreads, 2)
 q4_gr_fused_down_kernel(const void* __restrict__ w_down,
                         const void* __restrict__ w_inj,
-                        const float* __restrict__ r_io,
-                        const float* __restrict__ block_out,
-                        const float* __restrict__ prev_inject,
+                        const float* r_io,
+                        const float* block_out,
+                        const float* prev_inject,
                         const float* __restrict__ w_norm,
-                        float* __restrict__ part,
-                        float* __restrict__ rs_out,
-                        float* __restrict__ lo_f32,
-                        QB* __restrict__ lo_xq,
-                        float* __restrict__ out_inj,
-                        unsigned* __restrict__ down_cnt,
+                        float* part,
+                        float* rs_out,
+                        float* lo_f32,
+                        QB* lo_xq,
+                        float* out_inj,
+                        unsigned* down_cnt,
                         int n_embd, int hc, int hc_lr, int n_out,
                         int rows, float eps) {
     pdl_trigger();
@@ -212,7 +212,7 @@ q4_gr_fused_down_kernel(const void* __restrict__ w_down,
     for (int t = 0; t < rows; ++t) {
         const float* r_row = r_io + (static_cast<size_t>(t) * hc + c) * n_embd;
         const float* bo_row = APPLY ? (block_out + static_cast<size_t>(t) * n_embd) : nullptr;
-        const float gw = APPLY ? (2.0f * gr_sigmoid(__ldg(prev_inject + static_cast<size_t>(t) * hc + c) * inv_hc)) : 0.0f;
+        const float gw = APPLY ? (2.0f * gr_sigmoid(prev_inject[static_cast<size_t>(t) * hc + c] * inv_hc)) : 0.0f;
 
         if (n_embd <= 2048) {
             float cached[8];
@@ -238,7 +238,7 @@ q4_gr_fused_down_kernel(const void* __restrict__ w_down,
                     const float dq = strata::kernels::q8_1_finite(strata::kernels::q81_div(amax, 127.0f));
                     const int8_t q = strata::kernels::q8_1_quant(xi, dq, amax);
                     s_xq_q[static_cast<size_t>(t) * n_embd + d] = q;
-                    if (lane == 0) s_xq_d[static_cast<size_t>(t) * nb_stream + b] = dq;
+                    if (lane == 0) s_xq_d[static_cast<size_t>(t) * nb_stream + b] = __half2float(__float2half(dq));
                 } else {
                     s_xn[static_cast<size_t>(t) * n_embd + d] = xi;
                 }
@@ -265,7 +265,7 @@ q4_gr_fused_down_kernel(const void* __restrict__ w_down,
                     const float dq = strata::kernels::q8_1_finite(strata::kernels::q81_div(amax, 127.0f));
                     const int8_t q = strata::kernels::q8_1_quant(xi, dq, amax);
                     s_xq_q[static_cast<size_t>(t) * n_embd + d] = q;
-                    if (lane == 0) s_xq_d[static_cast<size_t>(t) * nb_stream + b] = dq;
+                    if (lane == 0) s_xq_d[static_cast<size_t>(t) * nb_stream + b] = __half2float(__float2half(dq));
                 } else {
                     s_xn[static_cast<size_t>(t) * n_embd + d] = xi;
                 }
@@ -444,16 +444,16 @@ q4_gr_fused_down_kernel(const void* __restrict__ w_down,
 template <int WT, int MAX_T, bool APPLY, bool QUANT>
 __global__ void __launch_bounds__(kUpThreads, 2)
 q4_gr_fused_up_kernel(const void* __restrict__ w_up,
-                      const QB* __restrict__ lo_xq,
-                      const float* __restrict__ lo_f32,
-                      const float* __restrict__ rs_in,
-                      float* __restrict__ r_io,
-                      const float* __restrict__ block_out,
-                      const float* __restrict__ prev_inject,
+                      const QB* lo_xq,
+                      const float* lo_f32,
+                      const float* rs_in,
+                      float* r_io,
+                      const float* block_out,
+                      const float* prev_inject,
                       const float* __restrict__ w_norm,
-                      float* __restrict__ out_mixed,
-                      QB* __restrict__ out_xq,
-                      unsigned* __restrict__ q8_cnt,
+                      float* out_mixed,
+                      QB* out_xq,
+                      unsigned* q8_cnt,
                       int n_embd, int hc, int hc_lr, int rows) {
     pdl_trigger();
     pdl_wait();
@@ -479,9 +479,9 @@ q4_gr_fused_up_kernel(const void* __restrict__ w_up,
     if (tid < rows * hc) {
         const int t = tid / hc;
         const int c = tid - t * hc;
-        s_rs[t][c] = __ldg(rs_in + tid);
+        s_rs[t][c] = rs_in[tid];
         if constexpr (APPLY) {
-            s_gw[t][c] = 2.0f * gr_sigmoid(__ldg(prev_inject + tid) * inv_hc);
+            s_gw[t][c] = 2.0f * gr_sigmoid(prev_inject[tid] * inv_hc);
         }
     }
     if constexpr (kQuantLo) {
@@ -499,7 +499,7 @@ q4_gr_fused_up_kernel(const void* __restrict__ w_up,
     } else {
         const int total_f = rows * hc_lr;
         for (int i = tid; i < total_f; i += kUpThreads) {
-            s_lf[i] = __ldg(lo_f32 + i);
+            s_lf[i] = lo_f32[i];
         }
     }
     __syncthreads();
@@ -605,7 +605,7 @@ q4_gr_fused_up_kernel(const void* __restrict__ w_up,
                 rv = fmaf(bo_mine, s_gw[lane][c], rv);
                 r_io[static_cast<size_t>(lane) * hc_dim + wrow] = rv;
             }
-            const float xv = rv * wn * s_rs[lane][c];
+            const float xv = (rv * s_rs[lane][c]) * wn;
             mix_lane = fmaf(xv, gr_sigmoid(g_mine), mix_lane);
         }
     }
