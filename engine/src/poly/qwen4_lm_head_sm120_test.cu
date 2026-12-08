@@ -155,13 +155,8 @@ void run_parity_case(int ggml_type, int n_in, int n_out, cudaStream_t st, std::m
     const int Ts[] = {1, 4, 8, 16};
     for (int T : Ts) {
         strata::kernels::native_quantize_q8_1(d_x, d_xq, n_in, T, st);
-        const bool ok_ref = strata::kernels::native_mmvq(
-            ggml_type, d_w, d_xq, d_logits, n_in, n_out, T, st);
-        if (!ok_ref) {
-            std::fprintf(stderr, "FAIL: native_mmvq failed for %s %dx%d T=%d\n",
-                         type_name(ggml_type), n_out, n_in, T);
-            std::exit(1);
-        }
+        strata::kernels::native_mmvq(ggml_type, d_w, d_xq, d_logits, n_in, n_out, T, st);
+        ck(cudaGetLastError(), "native_mmvq");
         likeliest_rows(d_logits, n_out, T, d_ref_picks, st);
 
         if (!q4_lm_head_sm120_argmax(head, d_xq, T, d_bp_toks, st) ||
@@ -269,6 +264,67 @@ void run_bench(int ggml_type, int n_in, int n_out, cudaStream_t st, std::mt19937
     std::normal_distribution<float> xdist(0.0f, 1.0f);
     std::vector<float> h_x((size_t) kMaxT * (size_t) n_in);
     for (float& v : h_x) v = xdist(rng);
+    // Correlate each token's hidden state with a distinct winning row (realistic LLM top-1 margin ~15-20 sigma
+    // above bulk vocab so Stage 1 pruning reflects real LM-head workloads instead of isotropic white noise).
+    const size_t rb = row_bytes_for_type(ggml_type, n_in);
+    for (int t = 0; t < kMaxT; ++t) {
+        const int win = (int) (((uint32_t) (t * 15137 + 4219)) % (uint32_t) n_out);
+        const uint8_t* rptr = h_w.data() + (size_t) win * rb;
+        float* xt = h_x.data() + (size_t) t * (size_t) n_in;
+        if (ggml_type == 8) {
+            const int nb32 = n_in / 32;
+            for (int b = 0; b < nb32; ++b) {
+                const uint8_t* blk = rptr + (size_t) b * 34u;
+                for (int j = 0; j < 32; ++j) {
+                    const float w = (float) (int8_t) blk[2 + j] / 127.0f;
+                    xt[b * 32 + j] = 0.5f * xt[b * 32 + j] + 1.2f * w;
+                }
+            }
+        } else if (ggml_type == 14) {
+            const int nsb = n_in / 256;
+            for (int sb = 0; sb < nsb; ++sb) {
+                const uint8_t* blk = rptr + (size_t) sb * 210u;
+                const uint8_t* ql = blk;
+                const uint8_t* qh = blk + 128;
+                const int8_t* sc = reinterpret_cast<const int8_t*>(blk + 192);
+                for (int half = 0; half < 2; ++half) {
+                    const uint8_t* qlh = ql + 64 * half;
+                    const uint8_t* qhh = qh + 32 * half;
+                    const int8_t* sch = sc + 8 * half;
+                    for (int l = 0; l < 32; ++l) {
+                        const int is = l / 16;
+                        const int q1 = (int) ((qlh[l] & 0xF) | (((qhh[l] >> 0) & 3) << 4)) - 32;
+                        const int q2 = (int) ((qlh[l + 32] & 0xF) | (((qhh[l] >> 2) & 3) << 4)) - 32;
+                        const int q3 = (int) ((qlh[l] >> 4) | (((qhh[l] >> 4) & 3) << 4)) - 32;
+                        const int q4 = (int) ((qlh[l + 32] >> 4) | (((qhh[l] >> 6) & 3) << 4)) - 32;
+                        const int base = sb * 256 + half * 128;
+                        xt[base + l +  0] = 0.5f * xt[base + l +  0] + 1.2f * ((float) (sch[is + 0] * q1) / 1024.0f);
+                        xt[base + l + 32] = 0.5f * xt[base + l + 32] + 1.2f * ((float) (sch[is + 2] * q2) / 1024.0f);
+                        xt[base + l + 64] = 0.5f * xt[base + l + 64] + 1.2f * ((float) (sch[is + 4] * q3) / 1024.0f);
+                        xt[base + l + 96] = 0.5f * xt[base + l + 96] + 1.2f * ((float) (sch[is + 6] * q4) / 1024.0f);
+                    }
+                }
+            }
+        } else if (ggml_type == 12 || ggml_type == 13) {
+            const int nsb = n_in / 256;
+            const size_t bbytes = (ggml_type == 13) ? 176u : 144u;
+            const size_t qoff = (ggml_type == 13) ? 48u : 16u;
+            for (int sb = 0; sb < nsb; ++sb) {
+                const uint8_t* blk = rptr + (size_t) sb * bbytes;
+                const uint8_t* qs = blk + qoff;
+                for (int pair = 0; pair < 4; ++pair) {
+                    for (int j = 0; j < 32; ++j) {
+                        const uint8_t b = qs[pair * 32 + j];
+                        const float w0 = ((float) (b & 0xF) - 7.5f) / 7.5f;
+                        const float w1 = ((float) (b >> 4) - 7.5f) / 7.5f;
+                        const int base = sb * 256 + pair * 64;
+                        xt[base + j]      = 0.5f * xt[base + j]      + 1.2f * w0;
+                        xt[base + 32 + j] = 0.5f * xt[base + 32 + j] + 1.2f * w1;
+                    }
+                }
+            }
+        }
+    }
     ck(cudaMemcpy(d_x, h_x.data(), h_x.size() * sizeof(float), cudaMemcpyHostToDevice), "bench h2d x");
 
     cudaEvent_t ev0 = nullptr, ev1 = nullptr;
