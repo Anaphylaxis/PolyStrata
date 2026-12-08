@@ -328,6 +328,28 @@ bool q4_qsa_attend_v3(const float* q, const uint16_t* keys, const uint16_t* vals
 bool q4_fattn_nvfp4_v3(const float* q, const uint8_t* k_nvfp4, const uint8_t* v_nvfp4, int64_t pos, int n,
                        float* out, int dim, int n_head, int n_kv, float scale, void* stream,
                        const float* qg = nullptr, void* q8_out = nullptr);
+
+// ---- 10. Opt-in CUDA SM80+ NInfer-Style Fused Chunk-16 GDN Prompt Recurrence (STRATA_POLY_GDN_PROMPT=1) ----
+
+/// Returns true when STRATA_POLY_GDN_PROMPT is enabled (default OFF).
+bool q4_gdn_prompt_enabled();
+
+/// Test override for STRATA_POLY_GDN_PROMPT: -1 = read env, 0 = force off, 1 = force on.
+void q4_gdn_prompt_override(int mode);
+
+/// Scratch workspace bytes required by q4_gdn_prompt_fused() for `rows` tokens and `v_heads` value heads.
+size_t q4_gdn_prompt_work_bytes(int rows, int v_heads);
+
+/// Fused chunk-16 GDN prompt recurrence (4-tap conv1d+SiLU + L2 norm + BF16/TF32 MMA chunk recurrence +
+/// conv hist update + gated output RMSNorm). Reads strided qkv/z/alpha/beta directly (skipping split_2d)
+/// and updates PolyStrata's state[v_heads, s_dim, s_dim] in place. Returns true if launched, false to fall back.
+bool q4_gdn_prompt_fused(const float* qkv_in, int qkv_stride, const float* z_in, int z_stride,
+                         const float* alpha_in, const float* beta_in, int ab_stride,
+                         const float* conv_w, float* hist, const float* dt, const float* ssm_a,
+                         float* state, const float* o_norm, float* out,
+                         float* gate_tmp, float* beta_tmp, void* work, size_t work_bytes,
+                         int s_dim, int v_heads, int k_heads, int rows, float eps,
+                         bool sigmoid_gate, void* stream);
 #endif
 
 }  // namespace strata::poly

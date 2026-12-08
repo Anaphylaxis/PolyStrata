@@ -260,7 +260,7 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
     set_target_properties(strata_poly_qsa_tc_obj PROPERTIES CUDA_ARCHITECTURES "${_strata_poly_qsa_archs}")
     target_include_directories(strata_poly_qsa_tc_obj PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
                                                               ${_strata_gpu_include_directories})
-    add_library(strata_poly_qwen4_opt STATIC $<TARGET_OBJECTS:strata_poly_qsa_tc_obj>)
+    add_library(strata_poly_qwen4_opt STATIC $<TARGET_OBJECTS:strata_poly_qsa_tc_obj> src/poly/qwen4_gdn_prompt.cu)
     target_include_directories(strata_poly_qwen4_opt PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
                                                              ${_strata_gpu_include_directories})
     target_link_libraries(strata_poly_qwen4_opt PUBLIC strata_kernels ${_strata_gpu_runtime_target})

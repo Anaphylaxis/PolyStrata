@@ -2044,12 +2044,6 @@ void Qwen4::gdn(Block& B, CacheSlot& S, int n) {
     float* z = z_;
     if (B.wqkv_gate.p) {
         lin(B.wqkv_gate, xn_, qkv_gate_, n, xq_);
-        if (n == 1) {
-            proj = qkv_gate_;
-            z = qkv_gate_ + conv_dim_;
-        } else {
-            q4_split_2d(qkv_gate_, proj_, z_, conv_dim_, d_inner_, n, st_);
-        }
     } else {
         lin_pair(B.wqkv, B.wz, xn_, proj_, z_, n, xq_);
     }
@@ -2058,6 +2052,41 @@ void Qwen4::gdn(Block& B, CacheSlot& S, int n) {
     float* beta = beta_;
     if (B.beta_alpha.p) {
         lin(B.beta_alpha, xn_, beta_alpha_, n, xq_);
+    } else {
+        lin_pair(B.alpha, B.beta, xn_, alpha_, beta_, n, xq_);
+    }
+
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+    // Opt-in NInfer-style fused chunk-16 GDN prompt recurrence (STRATA_POLY_GDN_PROMPT=1): reads qkv_gate_ and
+    // beta_alpha_ directly (skipping both q4_split_2d launches) and reuses dead qkv_ as scratch (0 extra VRAM).
+    if (!rows_of_ && !recording_ && !snap_bits_ && n >= 16 && q4_gdn_prompt_enabled()) {
+        const float* qkv_src = B.wqkv_gate.p ? qkv_gate_ : proj_;
+        const int qkv_str = B.wqkv_gate.p ? (conv_dim_ + d_inner_) : conv_dim_;
+        const float* z_src = B.wqkv_gate.p ? (qkv_gate_ + conv_dim_) : z_;
+        const int z_str = B.wqkv_gate.p ? (conv_dim_ + d_inner_) : d_inner_;
+        // CRITICAL: ssm_beta_alpha.weight stores beta FIRST [0..v_heads-1], alpha SECOND [v_heads..2*v_heads-1]!
+        const float* a_src = B.beta_alpha.p ? (beta_alpha_ + v_heads_) : alpha_;
+        const float* b_src = B.beta_alpha.p ? beta_alpha_ : beta_;
+        const int ab_str = B.beta_alpha.p ? (2 * v_heads_) : v_heads_;
+        if (q4_gdn_prompt_fused(qkv_src, qkv_str, z_src, z_str, a_src, b_src, ab_str,
+                                fp(B.conv), S.past, fp(B.dt), fp(B.a), S.s, fp(B.o_norm), gated_,
+                                alpha_, beta_, qkv_, (size_t) buf_rows_ * (size_t) conv_dim_ * sizeof(float),
+                                s_dim_, v_heads_, k_heads_, n, rms_eps_, true, st_)) {
+            lin(B.wo, gated_, ao_, n);
+            return;
+        }
+    }
+#endif
+
+    if (B.wqkv_gate.p) {
+        if (n == 1) {
+            proj = qkv_gate_;
+            z = qkv_gate_ + conv_dim_;
+        } else {
+            q4_split_2d(qkv_gate_, proj_, z_, conv_dim_, d_inner_, n, st_);
+        }
+    }
+    if (B.beta_alpha.p) {
         // CRITICAL: ssm_beta_alpha.weight stores beta FIRST [0..v_heads-1], alpha SECOND [v_heads..2*v_heads-1]!
         if (n == 1) {
             beta = beta_alpha_;
@@ -2065,8 +2094,6 @@ void Qwen4::gdn(Block& B, CacheSlot& S, int n) {
         } else {
             q4_split_2d(beta_alpha_, beta_, alpha_, v_heads_, v_heads_, n, st_);
         }
-    } else {
-        lin_pair(B.alpha, B.beta, xn_, alpha_, beta_, n, xq_);
     }
 
     if (rows_of_) {
