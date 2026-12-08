@@ -31,6 +31,9 @@
 #include "strata/core/conversation_memory.hpp"
 #include "strata/gpu/metal.hpp"
 #endif
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#include "strata/kernels/iq_kernels.hpp"
+#endif
 #include "strata/kernels/native_mmvq.hpp"
 #include "strata/kernels/pdl.hpp"
 #include "strata/platform/memory.hpp"
@@ -2712,8 +2715,11 @@ std::unique_ptr<Engine> Engine::open(const Options& o) {
     if (o.cache_bias > 0.f && !qwen35 && !qwen4 && !inkling)
         throw std::runtime_error("--cache-bias is supported for qwen35moe, qwen4exp and Inkling 2 models; this is a '" +
                                  name + "' model");
-    if ((!o.attn_requant.empty() || o.loop_bf16 || o.prompt_int8 >= 0) && !inkling)
-        throw std::runtime_error("--attn-requant, --loop-bf16 and --prompt-int8 / --no-prompt-int8 are Inkling 2's; this is a '" + name + "' model");
+    const bool gemma4 = name == "gemma4";
+    if ((!o.attn_requant.empty() || o.loop_bf16) && !inkling)
+        throw std::runtime_error("--attn-requant and --loop-bf16 are Inkling 2's; this is a '" + name + "' model");
+    if (o.prompt_int8 >= 0 && !inkling && !gemma4 && !qwen4)
+        throw std::runtime_error("--prompt-int8 / --no-prompt-int8 are supported for Inkling 2, Gemma 4 and Qwen4 models; this is a '" + name + "' model");
     if ((o.loopcd_hidden != 0.f || o.loopcd_set) && !inkling && !(qwen4 && !o.loop_adapter.empty()))
         throw std::runtime_error("--loopcd-hidden requires Inkling 2 or Qwen4 with --loop-adapter; this is a '" + name + "' model");
     if (!std::isfinite(o.loopcd_hidden) || o.loopcd_hidden < 0.f || o.loopcd_hidden > 1.f)
@@ -4380,6 +4386,37 @@ void Engine::load(const Options& o) {
                          key && key->u > 0 && key->u % 32 == 0 && value && value->u == key->u
                              ? KvFmt::kQ8_0 : KvFmt::kFp16;
     }
+#endif
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+    // Opt-in Turing (sm_75) int8 tensor-core prefill (--prompt-int8) for Inkling 2, Gemma 4, and Qwen4 (#340).
+    // Default OFF on Turing CUDA (FP16/cuBLAS), default ON on AMD HIP (--no-prompt-int8 turns it off).
+#if defined(STRATA_USE_HIP)
+    if (opt_.prompt_int8 >= 0)
+#endif
+        kernels::gemm_iq_i8_turing(opt_.prompt_int8 == 1);
+#if !defined(STRATA_USE_HIP)
+    if (opt_.prompt_int8 == 1) {
+        int dev = 0, major = 0, minor = 0;
+        if (cudaGetDevice(&dev) == cudaSuccess &&
+            cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess &&
+            cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev) == cudaSuccess &&
+            major == 7 && minor >= 5) {
+            cudaDeviceProp prop{};
+            if (cudaGetDeviceProperties(&prop, dev) == cudaSuccess) {
+                const std::string gname(prop.name);
+                if (gname.find("GTX 16") != std::string::npos || gname.find("MX450") != std::string::npos ||
+                    gname.find("MX550") != std::string::npos) {
+                    std::fprintf(stderr,
+                                 "strata-poly: warning: --prompt-int8 requested on %s (sm_75 without hardware Tensor "
+                                 "Cores; emulated m8n8k16 may be slower than default FP16)\n",
+                                 prop.name);
+                }
+            }
+            if (const char* v = std::getenv("STRATA_POLY_EXPERT_TILES"); !(v && v[0] == '0'))
+                expert_tiles_ = true;
+        }
+    }
+#endif
 #endif
     load_geometry();
     {

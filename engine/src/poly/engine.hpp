@@ -184,9 +184,9 @@ struct Options {
     std::string loop_adapter;     ///< Qwen4: opt-in Looped Qwen4 sidecar path (dir or .safetensors; empty = off)
     int loop_passes = 0;          ///< Qwen4: override loop pass count T (--loop-passes / --loop-depth; 0 = adapter default)
     std::string loopcd_ref;       ///< Qwen4: LoopCD-Hidden reference ("first" or "prev"; empty = adapter default)
-    int prompt_int8 = -1;         ///< Inkling 2: its prompt products on the int8 tensor cores, as on Ampere, on Turing and
-                                  ///< AMD's RDNA3 / RDNA4 (gemm_iq_i8_turing()); -1: the default (Turing off, AMD on);
-                                  ///< 1: --prompt-int8; 0: --no-prompt-int8, the halves and BLAS
+    int prompt_int8 = -1;         ///< Inkling 2 / Gemma 4 / Qwen4: prompt products on int8 tensor cores, as on Ampere,
+                                  ///< on Turing and AMD's RDNA3 / RDNA4 (gemm_iq_i8_turing()); -1: the default (Turing
+                                  ///< off, AMD on); 1: --prompt-int8; 0: --no-prompt-int8, the halves and BLAS
     float cache_bias = 0;         ///< a token's few-at-a-time routing adds this to the score of each expert in VRAM
                                   ///< before it picks its experts; their weights stay the router's own
                                   ///< (--cache-bias, qwen35moe and inkling2_loop, route_cached()); 0: the router's own

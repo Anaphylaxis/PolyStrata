@@ -2418,6 +2418,102 @@ int main() {
         }
     }
 
+    // 13. #340: Turing opt-in --prompt-int8 / --no-prompt-int8 unlocked for Gemma 4 and Qwen4 (default OFF),
+    //     while --attn-requant / --loop-bf16 stay Inkling 2 only and unsupported archs still reject --prompt-int8.
+    {
+        const fs::path q4_p = tmp.path / "qwen4.gguf";
+        // 13a. Gemma 4 accepts --prompt-int8 (1) and --no-prompt-int8 (0) and matches default (-1) on synthetic prefill+decode
+        {
+            const auto run_g4 = [&](int pi8) {
+                Options o;
+                o.model = gemma_path.string();
+                o.max_context = 64;
+                o.prompt_batch = 16;
+                o.prompt_int8 = pi8;
+                o.draft = false;
+                o.threads = 2;
+                o.vram_reserve_mib = 0;
+                auto e = Engine::open(o);
+                const int32_t toks[4] = {1, 2, 3, 4};
+                e->eval(toks, 4, true);
+                return std::vector<float>(e->logits(), e->logits() + e->n_vocab());
+            };
+            const std::vector<float> base = run_g4(-1);
+            const std::vector<float> on = run_g4(1);
+            const std::vector<float> off = run_g4(0);
+            bool finite = !base.empty() && on.size() == base.size() && off.size() == base.size();
+            float max_diff = 0.0f;
+            for (size_t i = 0; finite && i < base.size(); ++i) {
+                finite = std::isfinite(base[i]) && std::isfinite(on[i]) && std::isfinite(off[i]);
+                max_diff = std::max(max_diff, std::fabs(base[i] - on[i]));
+                max_diff = std::max(max_diff, std::fabs(base[i] - off[i]));
+            }
+            expect(finite && max_diff < 1e-3f, "#340: Gemma 4 accepts --prompt-int8 / --no-prompt-int8 with parity vs default");
+        }
+        // 13b. Qwen4 accepts --prompt-int8 (1) and --no-prompt-int8 (0) and matches default (-1)
+        {
+            const auto run_q4 = [&](int pi8) {
+                Options o;
+                o.model = q4_p.string();
+                o.max_context = 64;
+                o.prompt_batch = 16;
+                o.prompt_int8 = pi8;
+                o.draft = false;
+                o.threads = 2;
+                o.vram_reserve_mib = 0;
+                auto e = Engine::open(o);
+                const int32_t toks[4] = {1, 2, 3, 4};
+                e->eval(toks, 4, true);
+                return std::vector<float>(e->logits(), e->logits() + e->n_vocab());
+            };
+            const std::vector<float> base = run_q4(-1);
+            const std::vector<float> on = run_q4(1);
+            const std::vector<float> off = run_q4(0);
+            bool finite = !base.empty() && on.size() == base.size() && off.size() == base.size();
+            float max_diff = 0.0f;
+            for (size_t i = 0; finite && i < base.size(); ++i) {
+                finite = std::isfinite(base[i]) && std::isfinite(on[i]) && std::isfinite(off[i]);
+                max_diff = std::max(max_diff, std::fabs(base[i] - on[i]));
+                max_diff = std::max(max_diff, std::fabs(base[i] - off[i]));
+            }
+            expect(finite && max_diff < 1e-3f, "#340: Qwen4 accepts --prompt-int8 / --no-prompt-int8 with parity vs default");
+        }
+        // 13c. --attn-requant and --loop-bf16 stay Inkling 2 only on Gemma 4 and Qwen4
+        for (const auto& [label, path] : std::vector<std::pair<const char*, fs::path>>{
+                 {"Gemma 4", gemma_path}, {"Qwen4", q4_p}}) {
+            Options o;
+            o.model = path.string();
+            o.max_context = 64;
+            o.loop_bf16 = true;
+            bool rejected = false;
+            try {
+                (void) Engine::open(o);
+            } catch (const std::exception& e) {
+                rejected = std::string(e.what()).find("--loop-bf16") != std::string::npos;
+            }
+            expect(rejected, (std::string("#340: ") + label + " still rejects --loop-bf16").c_str());
+        }
+        // 13d. Unsupported arch (qwen35moe) still rejects --prompt-int8
+        {
+            const fs::path q35_stub = tmp.path / "qwen35-stub.gguf";
+            GgufBuilder gb;
+            gb.add_str("general.architecture", "qwen35moe");
+            gb.write(q35_stub);
+            Options o;
+            o.model = q35_stub.string();
+            o.max_context = 64;
+            o.prompt_int8 = 1;
+            bool rejected = false;
+            try {
+                (void) Engine::open(o);
+            } catch (const std::exception& e) {
+                rejected = std::string(e.what()).find("--prompt-int8") != std::string::npos &&
+                           std::string(e.what()).find("qwen35moe") != std::string::npos;
+            }
+            expect(rejected, "#340: unsupported architecture (qwen35moe) still rejects --prompt-int8");
+        }
+    }
+
     std::printf("%d checks, %d failed\n", checks, failed);
     return failed ? 1 : 0;
 }
