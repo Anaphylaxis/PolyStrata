@@ -17,6 +17,9 @@
 #if !defined(STRATA_GPU_METAL)
 #include "laguna.hpp"   // CUDA and HIP: its YaRN turn and softplus gate have no Metal kernels yet
 #include "expert_card.hpp"
+#if !defined(STRATA_GPU_SYCL)
+#include "moe_grouped.hpp"
+#endif
 #endif
 #include "mmq.hpp"
 #include "qwen35.hpp"
@@ -7865,6 +7868,34 @@ bool Engine::moe_card(Layer& L, int il, int n, bool defer_active, int prev_il, i
         table = d_tab_;
     }
 #endif
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+    bool fused_done = false;
+    if (poly_moe_fused_enabled() && !L.mixed() && !(situ_beta_ > 0) && !gelu_ &&
+        poly_moe_fused_supported((int) L.gu_type, (int) L.d_type, n_embd_, n_ff_exp_)) {
+        const ExpertScales es = expert_scales(L, d_ids_);
+        moe_left_scale_ = moe_sum_later(n) && !L.h_s_down.empty() ? fp(L.s_down) : nullptr;
+        if (!L.h_s_down.empty() && !moe_left_scale_) expert_weights(d_wts_, fp(L.s_down), d_ids_, rr, st_);
+        PolyMoeFusedArgs fa;
+        fa.table = table;
+        fa.ids = d_ids_;
+        fa.up_off = L.gu_bytes;
+        fa.down_off = L.gu2();
+        fa.xq = xq_;
+        fa.hq = q8_;
+        fa.out = d_;
+        fa.grp_buf = d_grp_;
+        fa.gate_scale = es.gate;
+        fa.up_scale = es.up;
+        fa.clamp_limit = clamp_exp_[(size_t) il];
+        fa.n_tok = n;
+        fa.n_used = n_used_;
+        fa.n_embd = n_embd_;
+        fa.n_ff = n_ff_exp_;
+        fused_done = poly_moe_fused_run((int) L.gu_type, (int) L.d_type, fa, st_);
+    }
+    if (!fused_done)
+#endif
+    {
     const size_t xq_row = kernels::native_q8_1_bytes(n_embd_), ff = (size_t) n_ff_exp_;
 #if defined(STRATA_GPU_METAL)
     // On Metal with 256-expert MoE, n<=2 has <3% duplicate experts (not worth the extra group pass + barrier).
@@ -7914,6 +7945,7 @@ bool Engine::moe_card(Layer& L, int il, int n, bool defer_active, int prev_il, i
     const kernels::MmvqIds down{table, d_ids_, L.gu2(), q8_, kernels::native_q8_1_bytes(n_ff_exp_), 1, d_,
                                 (size_t) n_embd_, lane_slots_, grp, grp != nullptr};
     kernels::native_mmvq_ids((int) L.d_type, down, rr, n_ff_exp_, n_embd_, st_);
+    }
     if (moe_sum_later(n)) moe_left_ = true;
     else moe_sum(d_, d_wts_, fo_, n_embd_, n_used_, n, st_);
 #if !defined(STRATA_GPU_METAL)

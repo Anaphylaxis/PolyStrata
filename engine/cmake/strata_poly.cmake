@@ -213,6 +213,13 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
     endif()
   endif()
 
+  # Poly-owned 2-launch fused MoE grouped kernels (STRATA_POLY_MOE_FUSED=1, opt-in): compiled once and linked by
+  # strata-poly and its engine tests via strata_poly_mmq.
+  add_library(strata_poly_moe_grouped STATIC src/poly/moe_grouped.cu)
+  target_include_directories(strata_poly_moe_grouped PRIVATE /include )
+  target_link_libraries(strata_poly_moe_grouped PUBLIC strata_kernels )
+  target_link_libraries(strata_poly_mmq PUBLIC strata_poly_moe_grouped)
+
   if(STRATA_ENABLE_CUDA AND TARGET strata_gdn_mma)
     target_compile_definitions(strata_poly_mmq PUBLIC STRATA_POLY_GDN_MMA=1)
     target_link_libraries(strata_poly_mmq PUBLIC strata_gdn_mma)
@@ -553,6 +560,15 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
                                                                 ${_strata_gpu_runtime_target})
     add_test(NAME poly_qwen4_lm_head_sm120_test COMMAND poly_qwen4_lm_head_sm120_test)
     set_tests_properties(poly_qwen4_lm_head_sm120_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+  endif()
+  # Poly-owned 2-launch fused MoE grouped kernels (STRATA_POLY_MOE_FUSED=1) vs default moe_card sequence (no model)
+  if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
+    add_executable(poly_moe_grouped_test src/poly/moe_grouped_test.cu src/poly/kernels.cu)
+    target_include_directories(poly_moe_grouped_test PRIVATE /include )
+    target_link_libraries(poly_moe_grouped_test PRIVATE strata_poly_moe_grouped strata_kernels 
+                                                        )
+    add_test(NAME poly_moe_grouped_test COMMAND poly_moe_grouped_test)
+    set_tests_properties(poly_moe_grouped_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
   endif()
   # the Q8_0 KV cache kernels (store_q8 / store_q8_at) against a host reference (GPU, synthetic, no model)
   if(STRATA_BUILD_TESTS)
