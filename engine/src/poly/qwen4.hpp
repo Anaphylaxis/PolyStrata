@@ -70,6 +70,10 @@ protected:
     void draft_step(int32_t token, int i) override;
     size_t recurrent_floats() const override;
     bool snaps_spread() const override { return !full_snaps_; }
+    bool bells() const override { return bells_on_; }
+    bool bell_optin() const override { return bells_on_; }
+    bool bell_early_ring() const override { return bells_on_; }
+    bool router_rows_to_host(int) const override { return !(whole_rec_ && bells_on_); }
     bool whole_pdl() const override { return true; }
     bool router_bf16() const override { return true; }
     bool plain_router() const override { return ahead_slots_ > 0; }
@@ -494,6 +498,7 @@ private:
     int df2_row_off_ = 0;
     bool df2_in_replay_ = false;
     bool df2_ring_dirty_ = false;
+    bool bells_on_ = false;        ///< opt-in STRATA_QWEN4_BELL=1: GPU doorbell for partial-VRAM spill
     bool full_snaps_ = false;
 
     // Opt-in Looped Qwen4 state (--loop-adapter)

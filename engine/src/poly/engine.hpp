@@ -740,6 +740,10 @@ protected:
     /// A token's experts outside VRAM may go to the host's threads through the doorbell (h_bell_): the architecture
     /// routes on the card (route_card()) and sums a token's experts in moe_card() when moe_sum_later() is false.
     virtual bool bells() const { return false; }
+    /// Opt-in doorbell path (e.g. STRATA_QWEN4_BELL=1): allows bounded pool_ under doorbell with wait hooks.
+    virtual bool bell_optin() const { return false; }
+    /// Ring the doorbell ahead of moe_shared() so CPU cold experts overlap both moe_shared() and GPU routed experts.
+    virtual bool bell_early_ring() const { return false; }
     /// Bytes of the model's files the architecture reads straight from disk, with no page cache (Qwen4's PLE n-gram
     /// table through the Direct reader): they are not RAM the files need, which fill_expert_cache()'s reserve counts.
     virtual size_t direct_file_bytes() const { return 0; }
@@ -969,8 +973,9 @@ protected:
                    const std::function<void()>* apply_prev = nullptr);
     void defer_finish(DeferState& pending);
     bool card_moe(int n);
+    bool moe_card_ring(Layer& L, int il, int n, bool defer_active = false, bool defer_cur = false);
     bool moe_card(Layer& L, int il, int n, bool defer_active = false, int prev_il = -1, int prev_pass = 0,
-                  bool defer_cur = false);
+                  bool defer_cur = false, bool pre_rung = false);
     /// Whether n tokens take layer L's routed experts as a prompt batch, through MMQ (moe_rows()), and not a few at
     /// a time (moe()).
     bool batched(const Layer& L, int n) const;
@@ -1504,6 +1509,7 @@ protected:
     void* ev_bell_ = nullptr;
     bool bell_ = false;                           ///< this call rings (run())
     bool bell_defer_ = false;                     ///< this call uses deferred doorbell slots (dslot[0..1], ack_def)
+    bool bell_multi_ = false;                     ///< STRATA_POLY_BELL_MULTI=1: allow multi-row n <= kCpuRows doorbell
     bool bell_counts_ = false;                    ///< a call since follow() last read d_use_ rang: picks to read
     bool bell_pending_ = false;                   ///< a doorbell ring is queued on st_ and awaiting bell_serve() (#419)
     bool bell_on(int n) const;
@@ -1515,6 +1521,9 @@ protected:
     // routed on the card at all; the second: whether layer L is (moe_card() would find its kernels).
     bool picks_like_alone() const;
     bool picks_like_alone(const Layer& L) const;
+    std::function<void(int)> make_pool_wait(const Layer& WL, int wil, const CpuExpert* jobs);
+    void run_cpu_experts_pool(const Layer& L, int il, CpuExpert* host, int n_host, int rows, const float* hx,
+                              float* out);
     void bell_serve();
     bool bell_job(uint32_t seq);
     void bell_job_defer(uint32_t seq);

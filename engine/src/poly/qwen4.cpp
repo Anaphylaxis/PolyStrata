@@ -477,6 +477,14 @@ void Qwen4::load_geometry() {
         }
     }
     validate_draft_head_options();
+#if !defined(STRATA_GPU_METAL)
+    {
+        const char* v = std::getenv("STRATA_QWEN4_BELL");
+        bells_on_ = v && v[0] == '1';
+    }
+#else
+    bells_on_ = false;
+#endif
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)
     // In a prompt's read of several calls, a call's row tables go to the card by a kernel, not behind the experts'
     // copies, as Inkling 2's (kernel_tables_): the same tables reach the same buffers.  STRATA_QWEN4_KERNEL_TABLES=0

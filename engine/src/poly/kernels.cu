@@ -4150,20 +4150,24 @@ __global__ void bell_ring_kernel(const void* const* __restrict__ slots, const in
                                  uint32_t* seq) {
     __shared__ int jobs;
     if (threadIdx.x == 0) {
-        int j = 0;
-        for (int t = 0; t < rows && j < kBellJobs; ++t) {
-            for (int u = 0; u < n_used && j < kBellJobs; ++u) {
-                const int k = t * n_used + u;
-                const int e = ids[k];
-                if (e >= 0 && e < n_expert && !slots[e] && u < skip_from) {
-                    bell->e[j] = e;
-                    bell->row[j] = t;
-                    bell->w[j] = w[k];
-                    ++j;
+        if (bell_peek(&bell->abort)) {
+            jobs = 0;
+        } else {
+            int j = 0;
+            for (int t = 0; t < rows && j < kBellJobs; ++t) {
+                for (int u = 0; u < n_used && j < kBellJobs; ++u) {
+                    const int k = t * n_used + u;
+                    const int e = ids[k];
+                    if (e >= 0 && e < n_expert && !slots[e] && u < skip_from) {
+                        bell->e[j] = e;
+                        bell->row[j] = t;
+                        bell->w[j] = w[k];
+                        ++j;
+                    }
                 }
             }
+            jobs = j;
         }
-        jobs = j;
     }
     __syncthreads();
     if (jobs == 0) {
@@ -4179,7 +4183,8 @@ __global__ void bell_ring_kernel(const void* const* __restrict__ slots, const in
         bell->n = jobs;
         bell->rows = rows;
         __threadfence_system();
-        const uint32_t s = ++seq[0];
+        uint32_t s = ++seq[0];
+        if (s == 0) s = ++seq[0];
         bell_poke(&bell->ring, s);
         __threadfence_system();
         seq[1] = s;
@@ -4223,54 +4228,62 @@ __global__ void bell_ring_defer_kernel(const void* const* __restrict__ slots, co
     __shared__ int s_n_imm, s_n_def;
     __shared__ uint32_t s_ring;
     if (threadIdx.x == 0) {
-        int e_all[kBellJobs], r_all[kBellJobs], rk_all[kBellJobs];
-        float w_all[kBellJobs];
-        int total_m = 0;
-        for (int t = 0; t < rows && total_m < kBellJobs; ++t) {
-            for (int u = 0; u < n_used && total_m < kBellJobs; ++u) {
-                const int k = t * n_used + u;
-                const int e = ids[k];
-                if (e >= 0 && e < n_expert && !slots[e] && u < skip_from) {
-                    e_all[total_m] = e;
-                    r_all[total_m] = t;
-                    rk_all[total_m] = u;
-                    w_all[total_m] = w[k];
-                    ++total_m;
-                }
-            }
-        }
-        int n_imm = 0, n_def = 0;
-        uint8_t is_def[kBellJobs];
-        for (int i = 0; i < total_m; ++i) {
-            bool d = defer_from < n_used;
-            for (int j = 0; j < total_m && d; ++j)
-                if (e_all[j] == e_all[i] && rk_all[j] < defer_from) d = false;
-            is_def[i] = d ? 1 : 0;
-            if (d) ++n_def;
-            else ++n_imm;
-        }
-        s_n_imm = n_imm;
-        s_n_def = n_def;
-        if (total_m > 0) {
-            uint32_t s = ++seq[0];
-            if (s == 0) s = ++seq[0];
-            s_ring = s;
-            BellDeferSlot& ds = bell->dslot[s & 1u];
-            int pi = 0, pd = n_imm;
-            for (int i = 0; i < total_m; ++i) {
-                const int p = is_def[i] ? pd++ : pi++;
-                ds.e[p] = e_all[i];
-                ds.row[p] = r_all[i];
-                ds.w[p] = w_all[i];
-            }
-            ds.layer = layer;
-            ds.n_imm = n_imm;
-            ds.n_def = n_def;
-            ds.rows = rows;
-        } else {
+        if (bell_peek(&bell->abort)) {
+            s_n_imm = 0;
+            s_n_def = 0;
             s_ring = 0;
             seq[1] = 0;
             seq[3] = 0;
+        } else {
+            int e_all[kBellJobs], r_all[kBellJobs], rk_all[kBellJobs];
+            float w_all[kBellJobs];
+            int total_m = 0;
+            for (int t = 0; t < rows && total_m < kBellJobs; ++t) {
+                for (int u = 0; u < n_used && total_m < kBellJobs; ++u) {
+                    const int k = t * n_used + u;
+                    const int e = ids[k];
+                    if (e >= 0 && e < n_expert && !slots[e] && u < skip_from) {
+                        e_all[total_m] = e;
+                        r_all[total_m] = t;
+                        rk_all[total_m] = u;
+                        w_all[total_m] = w[k];
+                        ++total_m;
+                    }
+                }
+            }
+            int n_imm = 0, n_def = 0;
+            uint8_t is_def[kBellJobs];
+            for (int i = 0; i < total_m; ++i) {
+                bool d = defer_from < n_used;
+                for (int j = 0; j < total_m && d; ++j)
+                    if (e_all[j] == e_all[i] && rk_all[j] < defer_from) d = false;
+                is_def[i] = d ? 1 : 0;
+                if (d) ++n_def;
+                else ++n_imm;
+            }
+            s_n_imm = n_imm;
+            s_n_def = n_def;
+            if (total_m > 0) {
+                uint32_t s = ++seq[0];
+                if (s == 0) s = ++seq[0];
+                s_ring = s;
+                BellDeferSlot& ds = bell->dslot[s & 1u];
+                int pi = 0, pd = n_imm;
+                for (int i = 0; i < total_m; ++i) {
+                    const int p = is_def[i] ? pd++ : pi++;
+                    ds.e[p] = e_all[i];
+                    ds.row[p] = r_all[i];
+                    ds.w[p] = w_all[i];
+                }
+                ds.layer = layer;
+                ds.n_imm = n_imm;
+                ds.n_def = n_def;
+                ds.rows = rows;
+            } else {
+                s_ring = 0;
+                seq[1] = 0;
+                seq[3] = 0;
+            }
         }
     }
     __syncthreads();
