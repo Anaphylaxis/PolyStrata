@@ -1437,7 +1437,7 @@ void Qwen4::assign_scratch() {
     const char* fd = std::getenv("STRATA_FDEC");
     if (!(fd && std::atoi(fd) == 0) && !fdec_) {
         fdec_ = fdec_fits(head_dim_, n_head_, n_kv_, (int) opt_.max_context, score_floats_);
-        fdec_from_ = fd && std::atoi(fd) == 1 ? 0 : 4096;
+        fdec_from_ = ((fd && std::atoi(fd) == 1) || fdec_xor_enabled()) ? 0 : 4096;
     }
     sg_ = fbuf(n);
 }
@@ -2575,6 +2575,10 @@ void Qwen4::attn_stream_dense(CacheSlot& B, int slot_idx, int64_t pos, int n, co
                 fattn_nvfp4(q, B.k_nvfp4, B.v_nvfp4, pos, n, out, head_dim_, n_head_, n_kv_, attn_scale_, score_,
                             score_floats_, st_))
                 return;
+            if (n < kStageRows && fdec_ && fdec_xor_enabled() &&
+                fdec_nvfp4(q, B.k_nvfp4, B.v_nvfp4, pos, n, nullptr, 0, out, head_dim_, n_head_, n_kv_, attn_scale_,
+                           score_, score_floats_, st_))
+                return;
             q4_attend_nvfp4(q, B.k_nvfp4, B.v_nvfp4, pos, n, out, score_, score_floats_, head_dim_, n_head_, n_kv_,
                             attn_scale_, st_);
             return;
@@ -2596,8 +2600,11 @@ void Qwen4::attn_stream_dense(CacheSlot& B, int slot_idx, int64_t pos, int n, co
                 const float* q_sub = q + (size_t) t0 * hq;
                 float* dst_out = first_piece ? (out + (size_t) t0 * hq) : part_out_;
                 float* dst_ml = first_piece ? (acc_ml + 2 * (size_t) t0 * n_head_) : piece_ml;
-                q4_attend_nvfp4(q_sub, kp, vp, (pos + t0) - r0, n_causal, dst_out, score_, score_floats_,
-                                head_dim_, n_head_, n_kv_, attn_scale_, st_, false, nullptr, 0, 0, dst_ml);
+                if (!(n_causal < kStageRows && fdec_ && fdec_xor_enabled() &&
+                      fdec_nvfp4(q_sub, kp, vp, (pos + t0) - r0, n_causal, nullptr, 0, dst_out, head_dim_, n_head_,
+                                 n_kv_, attn_scale_, score_, score_floats_, st_, false, dst_ml)))
+                    q4_attend_nvfp4(q_sub, kp, vp, (pos + t0) - r0, n_causal, dst_out, score_, score_floats_,
+                                    head_dim_, n_head_, n_kv_, attn_scale_, st_, false, nullptr, 0, 0, dst_ml);
                 if (!first_piece)
                     merge_attn_piece(out + (size_t) t0 * hq, acc_ml + 2 * (size_t) t0 * n_head_, part_out_, piece_ml,
                                      n_causal, n_head_, head_dim_, st_);
@@ -2606,8 +2613,11 @@ void Qwen4::attn_stream_dense(CacheSlot& B, int slot_idx, int64_t pos, int n, co
                 const float* q_sub = q + (size_t) t1 * hq;
                 float* dst_out = first_piece ? (out + (size_t) t1 * hq) : part_out_;
                 float* dst_ml = first_piece ? (acc_ml + 2 * (size_t) t1 * n_head_) : piece_ml;
-                q4_attend_nvfp4(q_sub, kp, vp, (int64_t) m - n_full, n_full, dst_out, score_, score_floats_,
-                                head_dim_, n_head_, n_kv_, attn_scale_, st_, true, nullptr, 0, 0, dst_ml);
+                if (!(n_full < kStageRows && fdec_ && fdec_xor_enabled() &&
+                      fdec_nvfp4(q_sub, kp, vp, (int64_t) m - n_full, n_full, nullptr, 0, dst_out, head_dim_, n_head_,
+                                 n_kv_, attn_scale_, score_, score_floats_, st_, true, dst_ml)))
+                    q4_attend_nvfp4(q_sub, kp, vp, (int64_t) m - n_full, n_full, dst_out, score_, score_floats_,
+                                    head_dim_, n_head_, n_kv_, attn_scale_, st_, true, nullptr, 0, 0, dst_ml);
                 if (!first_piece)
                     merge_attn_piece(out + (size_t) t1 * hq, acc_ml + 2 * (size_t) t1 * n_head_, part_out_, piece_ml,
                                      n_full, n_head_, head_dim_, st_);
@@ -3263,7 +3273,9 @@ void Qwen4::attn(Block& B, CacheSlot& S, int il, int64_t pos, int n) {
                                         score_, score_floats_, st_)))
                 q4_attend_nvfp4(q_, S.k_nvfp4, S.v_nvfp4, pos, n, att_, score_, score_floats_, head_dim_, n_head_,
                                 n_kv_, attn_scale_, st_);
-        } else {
+        } else if (!(fdec_ && fdec_xor_enabled() &&
+                     fdec_nvfp4(q_, S.k_nvfp4, S.v_nvfp4, pos, n, at, at ? room(n) : 0, att_, head_dim_, n_head_,
+                                n_kv_, attn_scale_, score_, score_floats_, st_))) {
             q4_attend_nvfp4(q_, S.k_nvfp4, S.v_nvfp4, pos, n, att_, score_, score_floats_, head_dim_, n_head_, n_kv_,
                             attn_scale_, st_, false, at, at ? room(n) : 0, 0, nullptr);
         }
