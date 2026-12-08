@@ -5247,6 +5247,10 @@ void Engine::alloc() {
 #endif
         tab_ = (int32_t*) dmalloc(tab, "scratch");
         h_tab_ = (int32_t*) hmalloc(tab, "pinned memory");
+        if (!expert_tiles_ && Mmq::nvfp4_fast() && Mmq::nvfp4(40, 256)) {
+            const char* v = std::getenv("STRATA_POLY_EXPERT_TILES");
+            if (!(v && v[0] == '0')) expert_tiles_ = true;
+        }
         if (expert_tiles_) {
             d_slot_at_ = (int64_t*) dmalloc((size_t) n_expert_ * sizeof(int64_t), "scratch");
             h_slot_at_ = (int64_t*) hmalloc((size_t) n_expert_ * sizeof(int64_t), "pinned memory");
@@ -9523,7 +9527,9 @@ void Engine::moe_rows(Layer& L, int il, int n) {
     };
     // expert_tiles_: the cached experts' slots as offsets from the lowest one, for a launch a class (Mmq::mul_at())
     const uint8_t* slot0 = nullptr;
-    bool by_at = d_slot_at_ && n_cached > 0 && !L.mixed() && Mmq::int8(gt, n_embd_) && Mmq::int8(dt, ff);
+    const bool nv4_at = Mmq::nvfp4_fast();
+    const auto takes_at = [&](int t, int64_t cols) { return Mmq::int8(t, cols) || (nv4_at && Mmq::nvfp4(t, cols)); };
+    bool by_at = d_slot_at_ && n_cached > 0 && !L.mixed() && takes_at(gt, n_embd_) && takes_at(dt, ff);
     if (by_at) {
         for (int g = 0; g < n_cached; ++g) {
             const uint8_t* p = L.slot[(size_t) group_[(size_t) g]];
