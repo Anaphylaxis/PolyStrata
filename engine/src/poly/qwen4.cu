@@ -2965,6 +2965,13 @@ void q4_qsa_score(const float* idx_q, const float* idx_pool, float* score, int s
                   int max_blocks, int idx_heads, int idx_dim, int idx_block,
                   int64_t pos, int rows, void* stream, const long long* at) {
     if (rows <= 0 || max_blocks <= 0) return;
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+    if (q4_qsa_select_v2_enabled() &&
+        q4_qsa_score_v2(idx_q, idx_pool, score, score_stride, max_blocks, idx_heads, idx_dim, idx_block,
+                        pos, rows, stream, at)) {
+        return;
+    }
+#endif
     if (g_qsa_score_tiled && idx_dim == 128 && rows >= 16) {
         const dim3 tiles(grid_div(max_blocks, kScB), grid_div(rows, kScT));
         q4_qsa_score_tiled_kernel<<<tiles, 256, 0, cs(stream)>>>(
@@ -2981,6 +2988,13 @@ void q4_qsa_score(const float* idx_q, const float* idx_pool, float* score, int s
 void q4_qsa_topk(const float* score, int score_stride, int32_t* sel_ids, int sel_cap, int32_t* sel_count,
                  int top_blocks, int idx_block, int64_t pos, int rows, void* stream, const long long* at) {
     if (rows <= 0) return;
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+    if (q4_qsa_select_v2_enabled() &&
+        q4_qsa_topk_v2(score, score_stride, sel_ids, sel_cap, sel_count, top_blocks, idx_block, pos, rows, stream,
+                       at)) {
+        return;
+    }
+#endif
     if (g_qsa_score_tiled) {
         q4_qsa_topk_coal_kernel<<<rows, 256, 0, cs(stream)>>>(
             score, score_stride, sel_ids, sel_cap, sel_count, top_blocks, idx_block, (long long) pos, at);
