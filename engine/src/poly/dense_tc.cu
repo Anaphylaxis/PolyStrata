@@ -160,7 +160,7 @@ DenseTc::~DenseTc() { release(); }
 bool DenseTc::enabled() noexcept {
     static const bool on = [] {
         const char* v = std::getenv("STRATA_POLY_DENSE_TC");
-        return v && v[0] == '1';
+        return !(v && v[0] == '0');
     }();
     return on;
 }

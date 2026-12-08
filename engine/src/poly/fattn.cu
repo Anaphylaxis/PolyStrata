@@ -721,9 +721,24 @@ bool fdec_xor_is_on() {
     if (ov >= 0) return ov != 0;
     static const bool env_on = []() {
         const char* s = std::getenv("STRATA_POLY_FDEC_XOR");
-        return s && s[0] && s[0] != '0';
+        return !(s && s[0] == '0');
     }();
     return env_on;
+}
+
+bool fdec_xor_device_sm80(int dev) {
+    static std::atomic<int> sm_cache[64];
+    int major = sm_cache[dev].load(std::memory_order_relaxed);
+    if (major == 0) {
+        int attr = 0;
+        if (cudaDeviceGetAttribute(&attr, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess) {
+            cudaGetLastError();
+            return false;
+        }
+        major = attr > 0 ? attr : -1;
+        sm_cache[dev].store(major, std::memory_order_relaxed);
+    }
+    return major >= 8;
 }
 
 constexpr int kXorChunk = 32;
@@ -1246,6 +1261,7 @@ bool run_dec_xor(const float* q, const void* kc, const uint16_t* ks_ptr, const v
         cudaGetLastError();
         return false;
     }
+    if (!fdec_xor_device_sm80(dev)) return false;
     if (!rs) rs = (size_t) kv_heads * dim;
     const int keys = fdec_xor_split_keys(rows, kv_heads, scratch_floats);
     if (keys <= 0) return false;

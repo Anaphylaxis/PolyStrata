@@ -37,7 +37,7 @@ bool gdn_prompt_is_on() {
     if (ov >= 0) return ov != 0;
     static const bool env_on = []() {
         const char* s = std::getenv("STRATA_POLY_GDN_PROMPT");
-        return s && s[0] && s[0] != '0';
+        return !(s && s[0] == '0');
     }();
     return env_on;
 }

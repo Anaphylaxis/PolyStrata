@@ -3781,11 +3781,20 @@ bool DFlash2Drafter::load(const std::string& path, int device, std::string& err,
     if (const char* e = std::getenv("STRATA_POLY_DF2_GEMM4"); e && *e) impl_->q4_variant = std::atoi(e);
     {
         const char* e = std::getenv("STRATA_POLY_DF2_PDL");
-        impl_->pdl_on = (e && e[0] == '1');
+#if !defined(__HIP_PLATFORM_AMD__)
+        impl_->pdl_on = !(e && e[0] == '0');
+#else
+        impl_->pdl_on = false;
+        (void) e;
+#endif
     }
     {
         const char* e = std::getenv("STRATA_POLY_DF2_FUSED_TOPK");
+#if !defined(__HIP_PLATFORM_AMD__)
+        impl_->fused_topk = !(e && e[0] == '0');
+#else
         impl_->fused_topk = (e && e[0] == '1');
+#endif
     }
     impl_->sm_count = 0;
     if (cudaDeviceGetAttribute(&impl_->sm_count, cudaDevAttrMultiProcessorCount, impl_->device) != cudaSuccess) {

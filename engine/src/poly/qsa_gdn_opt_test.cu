@@ -148,18 +148,28 @@ float fp64_sparse_attn_one(const std::vector<float>& q, const std::vector<float>
 }
 
 // ============================================================================
-// Test 0: Default-OFF contract
+// Test 0: Default-ON + rollback override contract
 // ============================================================================
-void test_default_off() {
+void test_default_on_and_override() {
     auto unset = [](const char* k) {
         const char* v = std::getenv(k);
         return !v || !v[0];
     };
-    if (unset("STRATA_QSA_V3") && q4_qsa_v3_enabled()) fail("STRATA_QSA_V3 enabled by default");
-    if (unset("STRATA_POLY_FDEC_XOR") && fdec_xor_enabled()) fail("STRATA_POLY_FDEC_XOR enabled by default");
-    if (unset("STRATA_POLY_GDN_PROMPT") && q4_gdn_prompt_enabled()) fail("STRATA_POLY_GDN_PROMPT enabled by default");
-    if (unset("STRATA_QSA_SELECT_V2") && q4_qsa_select_v2_enabled()) fail("STRATA_QSA_SELECT_V2 enabled by default");
-    std::printf("[PASS] test_default_off\n");
+    if (unset("STRATA_QSA_V3") && !q4_qsa_v3_enabled()) fail("STRATA_QSA_V3 disabled by default");
+    if (unset("STRATA_POLY_FDEC_XOR") && !fdec_xor_enabled()) fail("STRATA_POLY_FDEC_XOR disabled by default");
+    if (unset("STRATA_POLY_GDN_PROMPT") && !q4_gdn_prompt_enabled()) fail("STRATA_POLY_GDN_PROMPT disabled by default");
+    if (unset("STRATA_QSA_SELECT_V2") && !q4_qsa_select_v2_enabled()) fail("STRATA_QSA_SELECT_V2 disabled by default");
+    q4_qsa_v3_override(0);
+    fdec_xor_override(0);
+    q4_gdn_prompt_override(0);
+    q4_qsa_select_v2_override(0);
+    if (q4_qsa_v3_enabled() || fdec_xor_enabled() || q4_gdn_prompt_enabled() || q4_qsa_select_v2_enabled())
+        fail("override(0) failed to disable QSA/GDN/FDEC flags");
+    q4_qsa_v3_override(-1);
+    fdec_xor_override(-1);
+    q4_gdn_prompt_override(-1);
+    q4_qsa_select_v2_override(-1);
+    std::printf("[PASS] test_default_on_and_override\n");
 }
 
 // ============================================================================
@@ -964,7 +974,7 @@ int main() {
     ck(cudaStreamCreate(&st), "cudaStreamCreate");
     std::mt19937 rng(20261207u);
 
-    test_default_off();
+    test_default_on_and_override();
     test_qsa_v3(rng, st);
     test_fdec_xor(rng, st);
     test_gdn_prompt(rng, st);

@@ -2562,10 +2562,10 @@ int main(int argc, char** argv) {
         setenv("STRATA_SLOTS_WARP", "1", 0);
 #endif
     }
-    // Opt-in STRATA_POLY_TRIM_STACK=1: shrink cuBLAS default workspace pool before any handle is created
-    // (every strata-poly cuBLAS handle attaches an explicit workspace after cublasSetStream).
+    // STRATA_POLY_TRIM_STACK (default ON on CUDA; set =0 to roll back): shrink cuBLAS default workspace pool before
+    // any handle is created (every strata-poly cuBLAS handle attaches an explicit workspace after cublasSetStream).
     if (const char* ts = std::getenv("STRATA_POLY_TRIM_STACK");
-        ts && ts[0] == '1' && !std::getenv("CUBLAS_WORKSPACE_CONFIG")) {
+        !(ts && ts[0] == '0') && !std::getenv("CUBLAS_WORKSPACE_CONFIG")) {
 #ifdef _WIN32
         _putenv_s("CUBLAS_WORKSPACE_CONFIG", ":16:8");
 #else

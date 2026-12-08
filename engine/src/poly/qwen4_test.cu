@@ -569,6 +569,9 @@ void test_qsa_g8_bits(std::mt19937& rng) {
             if (q8) { kq.codes = d_kc; kq.scales = d_ks; vq.codes = d_vc; vq.scales = d_vs; }
             const float scale = 1.0f / std::sqrt((float) dim);
             std::vector<float> out8(q.size()), outg(q.size());
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+            q4_qsa_v3_override(0);
+#endif
             for (const bool g8 : {true, false}) {
                 q4_qsa_attend_g8(g8);
                 ck(cudaMemset(d_out, 0xff, q.size() * 4), "z");
@@ -578,6 +581,9 @@ void test_qsa_g8_bits(std::mt19937& rng) {
                 ck(cudaMemcpy((g8 ? out8 : outg).data(), d_out, q.size() * 4, cudaMemcpyDeviceToHost), "c");
             }
             q4_qsa_attend_g8(true);
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+            q4_qsa_v3_override(-1);
+#endif
             for (size_t i = 0; i < q.size(); ++i, ++checked) differ += std::memcmp(&out8[i], &outg[i], 4) != 0;
             cudaFree(d_q); cudaFree(d_out); cudaFree(d_kf); cudaFree(d_vf); cudaFree(d_kc); cudaFree(d_vc);
             cudaFree(d_ks); cudaFree(d_vs); cudaFree(d_sel); cudaFree(d_cnt);
@@ -2514,10 +2520,16 @@ void test_kv_nvfp4(std::mt19937& rng, cudaStream_t st) {
             ck(cudaMemcpy(d_cnt, h_cnt.data(), h_cnt.size() * 4, cudaMemcpyHostToDevice), "c");
             ck(cudaMemset(d_out, 0, ref.size() * 4), "z");
 
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+            q4_qsa_v3_override(0);
+#endif
             q4_qsa_attend_nvfp4_tc(!force_simt);
             q4_qsa_attend_nvfp4(d_q, d_knv, d_vnv, d_ids, sel_cap, d_cnt, d_out, d_part, part_f,
                                 head_dim, n_head, n_kv, rows, scale, 0, st);
             q4_qsa_attend_nvfp4_tc(true);
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+            q4_qsa_v3_override(-1);
+#endif
             ck(cudaStreamSynchronize(st), "sync");
 
             std::vector<float> got(ref.size());

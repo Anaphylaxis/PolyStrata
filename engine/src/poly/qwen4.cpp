@@ -483,7 +483,11 @@ void Qwen4::load_geometry() {
 #if !defined(STRATA_GPU_METAL)
     {
         const char* v = std::getenv("STRATA_QWEN4_BELL");
+#if !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+        bells_on_ = !(v && v[0] == '0');
+#else
         bells_on_ = v && v[0] == '1';
+#endif
     }
 #else
     bells_on_ = false;
@@ -884,15 +888,23 @@ void Qwen4::load_block_drafter() {
 
     df2_early_commit_ = false;
 #if !defined(STRATA_GPU_METAL)
-    if (const char* ec = std::getenv("STRATA_POLY_DF2_EARLY_COMMIT"); ec && ec[0] == '1') {
-        std::string werr;
-        if (d->warm_commit(werr)) {
-            df2_early_commit_ = true;
-        } else {
-            // Warm failed: leave early commit OFF so first window never wedges under lazy CUDA loading (#1734).
-            std::fprintf(stderr,
-                         "strata-poly: DFlash2 early commit warm failed (%s); falling back to post-window commit\n",
-                         werr.c_str());
+    {
+        const char* ec = std::getenv("STRATA_POLY_DF2_EARLY_COMMIT");
+#if !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+        const bool want_ec = !(ec && ec[0] == '0');
+#else
+        const bool want_ec = ec && ec[0] == '1';
+#endif
+        if (want_ec) {
+            std::string werr;
+            if (d->warm_commit(werr)) {
+                df2_early_commit_ = true;
+            } else {
+                // Warm failed: leave early commit OFF so first window never wedges under lazy CUDA loading (#1734).
+                std::fprintf(stderr,
+                             "strata-poly: DFlash2 early commit warm failed (%s); falling back to post-window commit\n",
+                             werr.c_str());
+            }
         }
     }
 #endif

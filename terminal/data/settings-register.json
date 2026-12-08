@@ -2092,7 +2092,7 @@
     },
     {
      "file": "engine/src/poly/qwen4.cpp",
-     "line": 503,
+     "line": 507,
      "backend": "cuda",
      "fn": "getenv"
     }
@@ -3267,7 +3267,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 5156,
+     "line": 5175,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -4143,7 +4143,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 5230,
+     "line": 5249,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -9499,7 +9499,7 @@
     },
     {
      "file": "engine/src/poly/qwen4.cpp",
-     "line": 1470,
+     "line": 1482,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -9545,7 +9545,7 @@
     },
     {
      "file": "engine/src/poly/qwen4.cpp",
-     "line": 1474,
+     "line": 1486,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -10184,7 +10184,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 4976,
+     "line": 4995,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -12669,7 +12669,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 4982,
+     "line": 5001,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -35065,7 +35065,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 9557,
+     "line": 9576,
      "backend": "cuda",
      "fn": "getenv"
     }
@@ -35098,13 +35098,13 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 4918,
+     "line": 4931,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
    ],
    "parse": "flag",
-   "default_state": "off",
+   "default_state": "on",
    "code_default": null,
    "engine_sets": [],
    "engine_defaults": [],
@@ -35117,9 +35117,9 @@
    "since": null,
    "last_commit": "69f80359c2",
    "last_date": "2026-12-08",
-   "status": "opt-in",
+   "status": "rollback",
    "owner": "poly",
-   "note": "1: opt-in asynchronous post-prefill VRAM loan return in strata-poly: unmaps prompt/stage scratch once in end_read(), grows the expert cache in usage-sorted order, and streams returned experts in throttled 64-expert batches on up_ overlapped with initial decode. Off by default (engine/src/poly/engine.cpp, engine.hpp)",
+   "note": "0: roll back asynchronous post-prefill VRAM loan return on CUDA (default ON on CUDA, opt-in =1 on HIP; unmaps prompt/stage scratch once in end_read() and streams returned experts on up_ overlapped with decode; measured +8.2% AR on RTX 5060 8 GB, 0 VRAM regression; engine/src/poly/engine.cpp)",
    "retire_after": "",
    "retired_in": ""
   },
@@ -35131,13 +35131,13 @@
    "reads": [
     {
      "file": "engine/src/poly/qwen4.cu",
-     "line": 5237,
+     "line": 5245,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
    ],
    "parse": "flag",
-   "default_state": "off",
+   "default_state": null,
    "code_default": null,
    "engine_sets": [],
    "engine_defaults": [],
@@ -35150,9 +35150,9 @@
    "since": null,
    "last_commit": "97f5f2cd9c",
    "last_date": "2026-12-08",
-   "status": "opt-in",
+   "status": "rollback",
    "owner": "poly",
-   "note": "1: batch Qwen4 FP16 KV cache appends across tokens (attn_store, store_ring including mapped host mirrors on CUDA, and multi-sequence --batch attn_rows) into a single 2D-grid kernel launch per step, bitwise identical to store_f16 / store_f16_at. Off by default",
+   "note": "0: roll back batched Qwen4 FP16 KV cache appends on CUDA (default ON on CUDA, opt-in =1 on HIP; single 2D-grid launch bitwise identical to store_f16; engine/src/poly/qwen4.cu)",
    "retire_after": "",
    "retired_in": ""
   },
@@ -35164,7 +35164,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 5825,
+     "line": 5844,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -35200,13 +35200,13 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 4916,
+     "line": 4922,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
    ],
    "parse": "flag",
-   "default_state": "off",
+   "default_state": "on",
    "code_default": null,
    "engine_sets": [],
    "engine_defaults": [],
@@ -35219,9 +35219,9 @@
    "since": null,
    "last_commit": "69f80359c2",
    "last_date": "2026-12-08",
-   "status": "opt-in",
+   "status": "rollback",
    "owner": "poly",
-   "note": "1: opt-in multi-row GPU doorbell generalization in strata-poly so speculative verify windows with n > 1 (n <= kCpuRows and n * n_used <= kBellJobs) use the doorbell instead of falling back to host routing. Off by default (engine/src/poly/engine.cpp, kernels.cu)",
+   "note": "0: roll back multi-row GPU doorbell for speculative verify windows (n <= kCpuRows, n * n_used <= kBellJobs) on CUDA partial-VRAM spill (default ON on CUDA, opt-in =1 on HIP; measured +15-23% MTP/DFlash2 on RTX 5060 8 GB; engine/src/poly/engine.cpp)",
    "retire_after": "",
    "retired_in": ""
   },
@@ -35287,7 +35287,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 9496,
+     "line": 9515,
      "backend": "cuda",
      "fn": "getenv"
     }
@@ -35376,9 +35376,9 @@
    "since": null,
    "last_commit": "74a8c8da93",
    "last_date": "2026-12-08",
-   "status": "opt-in",
+   "status": "rollback",
    "owner": "poly",
-   "note": "Opt-in 8-token AVX2 / AVX-VNNI IQ CPU expert dot kernels for m>=5 tiles across IQ2_XXS/XS/S, IQ3_XXS/S, and IQ4_XS (default OFF).",
+   "note": "0: roll back 8-token AVX2 / AVX-VNNI IQ CPU expert dot kernels for m>=5 tiles across IQ2_XXS/XS/S, IQ3_XXS/S, IQ4_XS (default ON when AVX2/VNNI available; measured +9.5% DFlash2 on RTX 5060 8 GB, 0-ULP parity; engine/src/poly/cpu_experts.cpp)",
    "retire_after": "",
    "retired_in": ""
   },
@@ -35396,7 +35396,7 @@
     }
    ],
    "parse": "flag",
-   "default_state": "off",
+   "default_state": "on",
    "code_default": null,
    "engine_sets": [],
    "engine_defaults": [],
@@ -35409,9 +35409,9 @@
    "since": null,
    "last_commit": "28450f27af",
    "last_date": "2026-12-08",
-   "status": "opt-in",
+   "status": "rollback",
    "owner": "poly",
-   "note": "Opt-in (default off) SM80+ BF16 Tensor Core GEMM for large dense prefill projections (engine/src/poly/dense_tc.cu); frees BF16 scratch in end_read() for 0 decode VRAM overhead",
+   "note": "0: roll back CUDA SM80+ BF16 Tensor Core GEMM for large dense prefill projections (default ON on CUDA SM80+; frees BF16 scratch in end_read() for 0 decode VRAM overhead; engine/src/poly/dense_tc.cu)",
    "retire_after": "",
    "retired_in": ""
   },
@@ -35562,7 +35562,7 @@
     },
     {
      "file": "engine/src/poly/qwen4.cpp",
-     "line": 835,
+     "line": 839,
      "backend": "cuda-hip",
      "fn": "getenv"
     },
@@ -35601,13 +35601,13 @@
    "reads": [
     {
      "file": "engine/src/poly/qwen4.cpp",
-     "line": 887,
+     "line": 892,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
    ],
    "parse": "flag",
-   "default_state": "off",
+   "default_state": "on",
    "code_default": null,
    "engine_sets": [],
    "engine_defaults": [],
@@ -35620,9 +35620,9 @@
    "since": null,
    "last_commit": "3e96449f78",
    "last_date": "2026-12-08",
-   "status": "opt-in",
+   "status": "rollback",
    "owner": "poly",
-   "note": "1: opt-in early DFlash2 context commit for Qwen4 verify windows: warms commit graphs on an idle device at load (falling back cleanly on error to prevent CUDA_MODULE_LOADING=LAZY deadlocks) and overlaps DFlash2 context commit on a dedicated stream with the target LM head. Off by default (engine/src/poly/qwen4.cpp, dflash2_poly.cu)",
+   "note": "0: roll back early DFlash2 context commit for Qwen4 verify windows on CUDA (default ON on CUDA, opt-in =1 on HIP; warms commit graphs at load with fallback to prevent CUDA_MODULE_LOADING=LAZY deadlocks; engine/src/poly/qwen4.cpp, dflash2_poly.cu)",
    "retire_after": "",
    "retired_in": ""
   },
@@ -35667,19 +35667,25 @@
    "reads": [
     {
      "file": "engine/src/poly/dflash2_poly.cu",
-     "line": 3787,
+     "line": 3792,
      "backend": "cuda-hip",
      "fn": "getenv"
     },
     {
      "file": "engine/src/poly/dflash2_poly_test.cu",
-     "line": 884,
+     "line": 818,
+     "backend": "cuda-hip",
+     "fn": "env_ft_off"
+    },
+    {
+     "file": "engine/src/poly/dflash2_poly_test.cu",
+     "line": 885,
      "backend": "cuda-hip",
      "fn": "env_ft"
     }
    ],
    "parse": "flag",
-   "default_state": "off",
+   "default_state": "on",
    "code_default": null,
    "engine_sets": [],
    "engine_defaults": [],
@@ -35692,9 +35698,9 @@
    "since": null,
    "last_commit": "3e96449f78",
    "last_date": "2026-12-08",
-   "status": "opt-in",
+   "status": "rollback",
    "owner": "poly",
-   "note": "1: opt-in fused Q4_0 draft LM head GEMV + per-CTA top-16 extraction for strata-poly DFlash2 when --draft-head-q4 / STRATA_QWEN4_DRAFT_HEAD_Q4=1 is active (n_in <= 2048), eliminating full [ndraft][n_dvocab] FP32 logit DRAM writes/reads and skipping the draft logits buffer. Off by default (engine/src/poly/draft_head_q4.cuh, dflash2_poly.cu)",
+   "note": "0: roll back fused Q4_0 draft LM head GEMV + per-CTA top-16 extraction for DFlash2 when --draft-head-q4 is active (n_in <= 2048) on CUDA (default ON on CUDA, opt-in =1 on HIP; measured +7.1% DFlash2 on RTX 4090 D and saves draft logits VRAM, bit-exact top-k; engine/src/poly/draft_head_q4.cuh, dflash2_poly.cu)",
    "retire_after": "",
    "retired_in": ""
   },
@@ -35811,19 +35817,19 @@
     },
     {
      "file": "engine/src/poly/dflash2_poly_test.cu",
-     "line": 885,
+     "line": 886,
      "backend": "cuda-hip",
      "fn": "env_pdl"
     },
     {
      "file": "engine/src/poly/dflash2_poly_test.cu",
-     "line": 1039,
+     "line": 1040,
      "backend": "cuda-hip",
      "fn": "env_pdl"
     }
    ],
    "parse": "flag",
-   "default_state": "off",
+   "default_state": "on",
    "code_default": null,
    "engine_sets": [],
    "engine_defaults": [],
@@ -35836,9 +35842,9 @@
    "since": null,
    "last_commit": "3e96449f78",
    "last_date": "2026-12-08",
-   "status": "opt-in",
+   "status": "rollback",
    "owner": "poly",
-   "note": "1: opt-in Programmatic Dependent Launch (PDL) for strata-poly DFlash2 CUDA Graph kernels on sm_90+ (overlaps constant weight/table loads across dependent kernels; safe no-op on sm_89 and HIP). Off by default (engine/src/poly/dflash2_poly.cu, poly_pdl.hpp, draft_head_q4.cuh)",
+   "note": "0: roll back Programmatic Dependent Launch (PDL) for DFlash2 CUDA Graph kernels on CUDA sm_90+ (default ON on CUDA sm_90+, safe no-op on sm_89 and HIP; engine/src/poly/dflash2_poly.cu)",
    "retire_after": "",
    "retired_in": ""
   },
@@ -35851,13 +35857,13 @@
    "reads": [
     {
      "file": "engine/src/poly/dflash2_poly.cu",
-     "line": 3954,
+     "line": 3963,
      "backend": "hip",
      "fn": "getenv"
     },
     {
      "file": "engine/src/poly/dflash2_poly.cu",
-     "line": 3963,
+     "line": 3972,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -35933,7 +35939,7 @@
    "reads": [
     {
      "file": "engine/src/poly/dflash2_poly.cu",
-     "line": 3987,
+     "line": 3996,
      "backend": "cuda-hip",
      "fn": "getenv"
     },
@@ -35972,13 +35978,13 @@
    "reads": [
     {
      "file": "engine/src/poly/qwen4.cpp",
-     "line": 646,
+     "line": 650,
      "backend": "cuda-hip",
      "fn": "getenv"
     },
     {
      "file": "engine/src/poly/qwen4.cpp",
-     "line": 865,
+     "line": 869,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -36014,13 +36020,13 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 4877,
+     "line": 4882,
      "backend": "cuda",
      "fn": "getenv"
     },
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 5852,
+     "line": 5871,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -36061,7 +36067,7 @@
     }
    ],
    "parse": "flag",
-   "default_state": null,
+   "default_state": "on",
    "code_default": null,
    "engine_sets": [],
    "engine_defaults": [],
@@ -36074,9 +36080,9 @@
    "since": null,
    "last_commit": "665ac2dc18",
    "last_date": "2026-12-08",
-   "status": "opt-in",
+   "status": "rollback",
    "owner": "poly",
-   "note": "Opt-in (default off) CUDA SM80+ XOR-swizzled HD=256 NTL=2 dynamic-SMEM dense GQA decode attention for FP16, Q8_0, and unrotated NVFP4-G16 caches (engine/src/poly/fattn.cu)",
+   "note": "0: roll back CUDA SM80+ XOR-swizzled HD=256 NTL=2 dynamic-SMEM dense GQA decode attention for FP16, Q8_0, and unrotated NVFP4-G16 KV (default ON on CUDA SM80+; measured +3-8% decode on RTX 4090 D and RTX 5060; engine/src/poly/fattn.cu)",
    "retire_after": "",
    "retired_in": ""
   },
@@ -36088,13 +36094,13 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 12126,
+     "line": 12145,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
    ],
    "parse": "flag",
-   "default_state": "off",
+   "default_state": "on",
    "code_default": null,
    "engine_sets": [],
    "engine_defaults": [],
@@ -36107,9 +36113,9 @@
    "since": null,
    "last_commit": "6acc9b4dad",
    "last_date": "2026-12-08",
-   "status": "opt-in",
+   "status": "rollback",
    "owner": "poly",
-   "note": "Opt-in (default off) single whole-model CUDA graph capturing H2D + all layers + output + logits/bit-plane picks + D2H for full-VRAM n=1 decode (engine/src/poly/engine.cpp)",
+   "note": "0: roll back single whole-model CUDA graph for full-VRAM (all_cached()) n=1 decode on CUDA (default ON on CUDA when all_cached(), opt-in =1 on HIP; measured +8.2% AR on RTX 4090 D, bit-exact; engine/src/poly/engine.cpp)",
    "retire_after": "",
    "retired_in": ""
   },
@@ -36127,7 +36133,7 @@
     }
    ],
    "parse": "flag",
-   "default_state": null,
+   "default_state": "on",
    "code_default": null,
    "engine_sets": [],
    "engine_defaults": [],
@@ -36140,9 +36146,9 @@
    "since": null,
    "last_commit": "665ac2dc18",
    "last_date": "2026-12-08",
-   "status": "opt-in",
+   "status": "rollback",
    "owner": "poly",
-   "note": "Opt-in (default off) CUDA SM80+ NInfer-style fused chunk-16 GDN prompt recurrence with strided input reading, mbarrier chunk pipelining, and fused gated output RMSNorm (engine/src/poly/qwen4_gdn_prompt.cu)",
+   "note": "0: roll back CUDA SM80+ NInfer-style fused chunk-16 GDN prompt recurrence with mbarrier pipelining and fused gated RMSNorm (default ON on CUDA SM80+; measured +10-15% prefill on RTX 4090 D and RTX 5060; engine/src/poly/qwen4_gdn_prompt.cu)",
    "retire_after": "",
    "retired_in": ""
   },
@@ -36173,9 +36179,9 @@
    "since": null,
    "last_commit": "1103eadce9",
    "last_date": "2026-12-08",
-   "status": "opt-in",
+   "status": "rollback",
    "owner": "poly",
-   "note": "Opt-in float4 vectorized MoE combine + fence-free GR down/up with Q4_K/Q5_K specializations in Qwen4 (default OFF).",
+   "note": "0: roll back (or 1: force on) float4 vectorized MoE combine + fence-free GR down/up with Q4_K/Q5_K specializations in Qwen4 (default ON on CUDA SM < 64 such as 26-SM RTX 5060 Laptop where measured +10.9% AR with 0-ULP parity; default OFF on SM >= 64 such as 114-SM RTX 4090 D where GR_FUSED is used instead; engine/src/poly/qwen4.cu)",
    "retire_after": "",
    "retired_in": ""
   },
@@ -36193,7 +36199,7 @@
     }
    ],
    "parse": "flag",
-   "default_state": "off",
+   "default_state": null,
    "code_default": null,
    "engine_sets": [],
    "engine_defaults": [],
@@ -36206,9 +36212,9 @@
    "since": null,
    "last_commit": "a964020c06",
    "last_date": "2026-12-08",
-   "status": "opt-in",
+   "status": "rollback",
    "owner": "poly",
-   "note": "Opt-in (default off) 2-launch fused Qwen4 Hyper-Connections / Gated Residual kernels eliminating standalone q4_gr_norm_kernel for n=1..2 decode (engine/src/poly/qwen4_gr_fused.cu)",
+   "note": "0: roll back (or 1: force on) 2-launch fused Qwen4 Hyper-Connections / Gated Residual kernels eliminating standalone q4_gr_norm_kernel for n=1..2 decode (default ON on CUDA SM >= 64 such as 114-SM RTX 4090 D where measured +3.4-6.7% AR inside FULL_GRAPH and +12.9% DF2 32K; default OFF on SM < 64 such as 26-SM RTX 5060 Laptop where GR_FAST is used instead; engine/src/poly/qwen4_gr_fused.cu)",
    "retire_after": "",
    "retired_in": ""
   },
@@ -36292,7 +36298,7 @@
     },
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 9229,
+     "line": 9248,
      "backend": "cuda",
      "fn": "getenv"
     }
@@ -36329,7 +36335,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 9278,
+     "line": 9297,
      "backend": "cuda",
      "fn": "getenv"
     }
@@ -36384,9 +36390,9 @@
    "since": null,
    "last_commit": "4b6b7aa0b0",
    "last_date": "2026-12-08",
-   "status": "opt-in",
+   "status": "rollback",
    "owner": "poly",
-   "note": "Opt-in 2-launch fused MoE grouped kernels (gate+up+SwiGLU+Q8_1 + Mode-8 LDS down) with split-bank IQ2 staging, SWAR signs, and NT=512 on sm_89/sm_120 (default OFF).",
+   "note": "0: roll back 2-launch fused MoE grouped kernels (gate+up+SwiGLU+Q8_1 + Mode-8 LDS down) on CUDA (default ON on CUDA, opt-in =1 on HIP; measured +15.5% AR / +19% DF2 on RTX 5060 8 GB and +0.7% AR / +3.6% MTP / +7.2% DF2 on RTX 4090 D, 0-ULP parity; engine/src/poly/moe_grouped.cu)",
    "retire_after": "",
    "retired_in": ""
   },
@@ -36437,7 +36443,7 @@
     }
    ],
    "parse": "flag",
-   "default_state": "off",
+   "default_state": "on",
    "code_default": null,
    "engine_sets": [],
    "engine_defaults": [],
@@ -36450,9 +36456,9 @@
    "since": null,
    "last_commit": "fa26b7ac0b",
    "last_date": "2026-12-08",
-   "status": "opt-in",
+   "status": "rollback",
    "owner": "poly",
-   "note": "1: on Blackwell sm_120 with STRATA_PREFILL_NVFP4=w4a4x2, enable 64-bit mul_at pointer-table grouped expert dispatch (one launch per expert class across non-contiguous VRAM slots) and 32B sector-coalesced activation cp.async loads in mmq_nvfp4_x2.cu. Off by default",
+   "note": "0: roll back Blackwell sm_120 64-bit mul_at pointer-table grouped expert dispatch and 32B sector-coalesced activation cp.async loads under STRATA_PREFILL_NVFP4=w4a4x2 (default ON on sm_120+ when nvfp4_x2_built(); safe no-op on sm_89 and older; engine/src/poly/mmq_nvfp4_x2.cu)",
    "retire_after": "",
    "retired_in": ""
   },
@@ -36464,7 +36470,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 4934,
+     "line": 4953,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -36485,7 +36491,7 @@
    "last_date": "2026-12-08",
    "status": "opt-in",
    "owner": "poly",
-   "note": "integer >= 0: opt-in bound on cached whole-pass CUDA Graphs in strata-poly GraphLru (0 = unbounded; defaults to 16 when STRATA_POLY_TRIM_STACK=1, unbounded otherwise). Off by default (engine/src/poly/engine.cpp)",
+   "note": "integer >= 0: bound on cached whole-pass CUDA Graphs in strata-poly GraphLru (0 = unbounded; defaults to 16 when STRATA_POLY_TRIM_STACK is enabled (default ON on CUDA), unbounded otherwise; engine/src/poly/engine.cpp)",
    "retire_after": "",
    "retired_in": ""
   },
@@ -36497,7 +36503,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 4901,
+     "line": 4906,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -36532,7 +36538,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 12134,
+     "line": 12157,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -36604,13 +36610,13 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 10624,
+     "line": 10643,
      "backend": "cuda-hip",
      "fn": "env_every"
     },
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 10758,
+     "line": 10777,
      "backend": "cuda-hip",
      "fn": "env_every"
     }
@@ -36643,7 +36649,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 10624,
+     "line": 10643,
      "backend": "cuda-hip",
      "fn": "env_every"
     }
@@ -36676,7 +36682,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 4950,
+     "line": 4969,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -36712,7 +36718,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 5911,
+     "line": 5930,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -36745,7 +36751,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 4906,
+     "line": 4911,
      "backend": "cuda-hip",
      "fn": "getenv"
     },
@@ -36784,7 +36790,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 4903,
+     "line": 4908,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -36819,7 +36825,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 10813,
+     "line": 10832,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -36852,7 +36858,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 11629,
+     "line": 11648,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -36885,7 +36891,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 10816,
+     "line": 10835,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -36918,7 +36924,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 4819,
+     "line": 4824,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -36953,7 +36959,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 4922,
+     "line": 4941,
      "backend": "cuda",
      "fn": "getenv"
     },
@@ -36965,7 +36971,7 @@
     }
    ],
    "parse": "flag",
-   "default_state": "off",
+   "default_state": "on",
    "code_default": null,
    "engine_sets": [],
    "engine_defaults": [],
@@ -36978,9 +36984,9 @@
    "since": null,
    "last_commit": "28dfb02267",
    "last_date": "2026-12-08",
-   "status": "opt-in",
+   "status": "rollback",
    "owner": "poly",
-   "note": "1: opt-in VRAM reclamation pack in strata-poly on CUDA: caps cuBLAS workspace to 4 MiB (:16:8), trims cudaLimitStackSize to the cuobjdump-measured per-thread kernel stack maximum, probes Windows WDDM pinned-host VRAM tax and PCIe H2D bandwidth (scaling default_swaps below 50 GB/s), and bounds the pass CUDA Graph LRU cache (16 graphs by default). Off by default (engine/src/poly/engine.cpp, main.cpp, mmq_own.cu)",
+   "note": "0: roll back CUDA VRAM reclamation pack (cuBLAS :16:8 + 4 MiB workspace, cuobjdump-measured cudaLimitStackSize trim, Windows WDDM pinned-host VRAM tax probe, PCIe H2D swap scaling, GraphLru cap=16) (default ON on CUDA; measured +12.2% AR / +3.6% DF2 on RTX 5060 8 GB with peak VRAM <= 7,006 MiB; engine/src/poly/engine.cpp, main.cpp)",
    "retire_after": "",
    "retired_in": ""
   },
@@ -43117,7 +43123,7 @@
    ],
    "parse": "int",
    "default_state": null,
-   "code_default": "1",
+   "code_default": null,
    "engine_sets": [],
    "engine_defaults": [],
    "launch_files": [],
@@ -43129,9 +43135,9 @@
    "since": null,
    "last_commit": "665ac2dc18",
    "last_date": "2026-12-08",
-   "status": "opt-in",
+   "status": "rollback",
    "owner": "poly",
-   "note": "Opt-in (default off) CUDA SM80+ QSA indexer scoring (register decode, =1 BF16 TC / =2 3xTF32 TC prompt), partitioned 4096-block prompt top-k, and sm_90+ 8-CTA cluster / sm_89 per-warp histogram decode top-k (engine/src/poly/qwen4_qsa_select.cu)",
+   "note": "0: roll back CUDA SM80+ QSA indexer scoring (register decode, =1 BF16 TC / =2 3xTF32 TC prompt), partitioned prompt top-k, and sm_90+ 8-CTA cluster / sm_89 per-warp histogram decode top-k (default ON =1 on CUDA SM80+; measured +5-20% decode on RTX 4090 D and RTX 5060; engine/src/poly/qwen4_qsa_select.cu)",
    "retire_after": "",
    "retired_in": ""
   },
@@ -43285,7 +43291,7 @@
    "reads": [
     {
      "file": "engine/src/poly/qwen4.cu",
-     "line": 2959,
+     "line": 2967,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -43320,14 +43326,14 @@
    "reads": [
     {
      "file": "engine/src/poly/qwen4_qsa_tc.cu",
-     "line": 52,
+     "line": 51,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
    ],
    "parse": "int",
    "default_state": null,
-   "code_default": "1",
+   "code_default": null,
    "engine_sets": [],
    "engine_defaults": [],
    "launch_files": [],
@@ -43339,9 +43345,9 @@
    "since": null,
    "last_commit": "665ac2dc18",
    "last_date": "2026-12-08",
-   "status": "opt-in",
+   "status": "rollback",
    "owner": "poly",
-   "note": "Opt-in (default off) CUDA SM80+ QSA v3 warp-specialized Tensor Core prompt attention and TC verify_attn (=1) or attn_chunk_v2 (=2) for FP16, Q8_0, and unrotated NVFP4-G16 KV with fused sigmoid gate and Q8_1 quantization (engine/src/poly/qwen4_qsa_tc.cu)",
+   "note": "0: roll back CUDA SM80+ QSA v3 warp-specialized Tensor Core prompt attention and TC verify_attn (=1) or attn_chunk_v2 (=2) for FP16, Q8_0, and unrotated NVFP4-G16 KV (default ON =1 on CUDA SM80+; measured +12-30% prefill and +5-19% decode on RTX 4090 D and RTX 5060; engine/src/poly/qwen4_qsa_tc.cu)",
    "retire_after": "",
    "retired_in": ""
   },
@@ -43557,7 +43563,7 @@
     }
    ],
    "parse": "flag",
-   "default_state": "off",
+   "default_state": "on",
    "code_default": null,
    "engine_sets": [],
    "engine_defaults": [],
@@ -43570,9 +43576,9 @@
    "since": null,
    "last_commit": "69f80359c2",
    "last_date": "2026-12-08",
-   "status": "opt-in",
+   "status": "rollback",
    "owner": "poly",
-   "note": "1: opt-in GPU doorbell for Qwen4 partial-VRAM expert spill on CUDA/HIP (rings CPU cold experts ahead of moe_shared() and allows bounded --ram-experts-mib pool_ under doorbell). Off by default (engine/src/poly/qwen4.hpp, qwen4.cpp, engine.cpp)",
+   "note": "0: roll back GPU doorbell for Qwen4 partial-VRAM expert spill on CUDA (default ON on CUDA when !all_cached(), opt-in =1 on HIP; measured +9.5% AR on RTX 5060 8 GB and +16.8% spill on RTX 4090 D with router wait 2.9 -> 0.2 ms; engine/src/poly/qwen4.cpp, engine.cpp)",
    "retire_after": "",
    "retired_in": ""
   },
@@ -43584,13 +43590,13 @@
    "reads": [
     {
      "file": "engine/src/poly/qwen4.cpp",
-     "line": 644,
+     "line": 648,
      "backend": "cuda-hip",
      "fn": "getenv"
     },
     {
      "file": "engine/src/poly/qwen4.cpp",
-     "line": 746,
+     "line": 750,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -43628,7 +43634,7 @@
    "reads": [
     {
      "file": "engine/src/poly/qwen4.cpp",
-     "line": 635,
+     "line": 639,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -43663,7 +43669,7 @@
    "reads": [
     {
      "file": "engine/src/poly/qwen4.cpp",
-     "line": 631,
+     "line": 635,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -43698,7 +43704,7 @@
    "reads": [
     {
      "file": "engine/src/poly/qwen4.cpp",
-     "line": 496,
+     "line": 500,
      "backend": "cuda",
      "fn": "getenv"
     }
@@ -55611,7 +55617,7 @@
    "reads": [
     {
      "file": "engine/src/poly/engine.cpp",
-     "line": 4909,
+     "line": 4914,
      "backend": "cuda-hip",
      "fn": "getenv"
     }

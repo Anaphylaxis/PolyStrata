@@ -4917,14 +4917,28 @@ void Engine::load(const Options& o) {
                                   std::strcmp(v, "on") == 0 || std::strcmp(v, "ON") == 0;
     }
 #if !defined(STRATA_GPU_METAL)
-    // STRATA_POLY_BELL_MULTI=1: opt-in multi-row GPU doorbell (n <= kCpuRows, n * n_used <= kBellJobs)
-    if (const char* v = std::getenv("STRATA_POLY_BELL_MULTI"); v && v[0] == '1') bell_multi_ = true;
-    // STRATA_POLY_ASYNC_RETURN=1: opt-in async post-prefill loan return on up_ with blocking-sync event throttle
-    if (const char* v = std::getenv("STRATA_POLY_ASYNC_RETURN"); v && v[0] == '1') async_return_ = true;
+    // STRATA_POLY_BELL_MULTI: multi-row GPU doorbell (n <= kCpuRows, n * n_used <= kBellJobs); default ON on CUDA.
+    {
+        const char* v = std::getenv("STRATA_POLY_BELL_MULTI");
 #if !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
-    // STRATA_POLY_TRIM_STACK=1: opt-in VRAM reclamation pack (stack limit trim, cuBLAS :16:8 + explicit workspace,
-    // WDDM pinned-host VRAM tax, bounded GraphLru cap, startup PCIe H2D swap probe)
-    if (const char* v = std::getenv("STRATA_POLY_TRIM_STACK"); v && v[0] == '1') {
+        bell_multi_ = !(v && v[0] == '0');
+#else
+        bell_multi_ = v && v[0] == '1';
+#endif
+    }
+    // STRATA_POLY_ASYNC_RETURN: async post-prefill loan return on up_ with blocking-sync event throttle; default ON on CUDA.
+    {
+        const char* v = std::getenv("STRATA_POLY_ASYNC_RETURN");
+#if !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+        async_return_ = !(v && v[0] == '0');
+#else
+        async_return_ = v && v[0] == '1';
+#endif
+    }
+#if !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+    // STRATA_POLY_TRIM_STACK: VRAM reclamation pack (stack limit trim, cuBLAS :16:8 + explicit workspace,
+    // WDDM pinned-host VRAM tax, bounded GraphLru cap, startup PCIe H2D swap probe); default ON on CUDA.
+    if (const char* v = std::getenv("STRATA_POLY_TRIM_STACK"); !(v && v[0] == '0')) {
         trim_stack_ = true;
         if (!std::getenv("CUBLAS_WORKSPACE_CONFIG")) {
 #ifdef _WIN32
@@ -12129,7 +12143,11 @@ void Engine::carry_in(int64_t from, int n) {
 bool Engine::full_graph_enabled() noexcept {
     static const bool on = [] {
         const char* v = std::getenv("STRATA_POLY_FULL_GRAPH");
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+        return !(v && v[0] == '0');
+#else
         return v && v[0] == '1';
+#endif
     }();
     return on;
 }

@@ -144,7 +144,15 @@ bool q4_gr_fast_active() noexcept {
     if (ov >= 0) return ov != 0;
     static const bool env_on = [] {
         const char* v = std::getenv("STRATA_POLY_GR_FAST");
-        return v != nullptr && v[0] != '\0' && v[0] != '0';
+        if (v != nullptr && v[0] != '\0') return v[0] != '0';
+#if !defined(__HIP_PLATFORM_AMD__) && !defined(STRATA_USE_HIP)
+        // Low-SM CUDA GPUs (e.g. 26-SM RTX 5060 Laptop) gain +10.9% on AR with 0-ULP parity;
+        // high-SM GPUs (SM >= 64, e.g. 114-SM RTX 4090 D) use GR_FUSED instead (-21% MTP if GR_FAST forced).
+        const int sm = q4_device_sm_count();
+        return sm > 0 && sm < 64;
+#else
+        return false;
+#endif
     }();
     return env_on;
 }
@@ -5235,7 +5243,11 @@ void q4_attend_nvfp4(const float* q, const uint8_t* k_nvfp4, const uint8_t* v_nv
 bool q4_batch_kv_f16_enabled() {
     static const bool on = [] {
         const char* v = std::getenv("STRATA_POLY_BATCH_KV_F16");
+#if !defined(__HIP_PLATFORM_AMD__) && !defined(STRATA_USE_HIP)
+        return !(v != nullptr && v[0] == '0');
+#else
         return v != nullptr && v[0] == '1';
+#endif
     }();
     return on;
 }

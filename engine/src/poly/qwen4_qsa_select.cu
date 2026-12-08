@@ -30,8 +30,8 @@ void checked_launch(const char* what) {
         throw std::runtime_error(std::string(what) + ": " + cudaGetErrorString(e));
 }
 
-// STRATA_QSA_SELECT_V2:
-//   0 = OFF (default)
+// STRATA_QSA_SELECT_V2 (default ON = 1 on CUDA SM80+; set =0 to roll back):
+//   0 = OFF
 //   1 = ON: BF16 TC prompt scorer + register decode scorer + partitioned prompt top-k + cluster/reg decode top-k
 //   2 = ON: 3xTF32 TC prompt scorer + register decode scorer + partitioned prompt top-k + cluster/reg decode top-k
 //   3 = test-only: like 1, but disables sm_90+ cluster top-k so reg/wide decode top-k can be tested on sm_120
@@ -42,7 +42,8 @@ int select_v2_mode() {
     if (ov >= 0) return ov;
     static const int env_mode = []() {
         const char* s = std::getenv("STRATA_QSA_SELECT_V2");
-        if (!s || !s[0] || s[0] == '0') return 0;
+        if (!s || !s[0]) return 1;
+        if (s[0] == '0') return 0;
         const int v = std::atoi(s);
         return v > 0 ? v : 1;
     }();

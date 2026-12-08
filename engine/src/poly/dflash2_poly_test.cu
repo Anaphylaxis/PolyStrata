@@ -815,6 +815,7 @@ bool run_synthetic_suite() {
             }
             // Verify head_q4 alone (full vocab, no draft_vocab subset) + verify target d_phead untouched bit-for-bit
             {
+                ScopedEnv env_ft_off("STRATA_POLY_DF2_FUSED_TOPK", "0");
                 DFlash2Drafter df_full;
                 std::string err;
                 DFlash2Drafter::LoadOptions opt;
